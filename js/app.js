@@ -95,6 +95,81 @@ function normalizeYearName(y) {
   return s;
 }
 
+// حالات القيد الفعلية كما هي في الملفات المصدر (وليست تجميعاً ثنائياً)
+const ENROLLMENT_OPTIONS = ['مقيد', 'انقطاع عن فصول', 'معتذر عن فصول', 'فصل تأديبي / إيقاف قيد'];
+
+// القيمة الفعلية لحالة القيد كما هي في المصدر
+function getEnrollment(s) {
+  if (!s) return 'مقيد';
+  const v = String(s.enrollment || '').trim();
+  return v || 'مقيد';
+}
+
+// التجميع الثنائي (غير منقطع / منقطع) للاستخدام في المصفوفات والملخصات
+function getEnrollmentGroup(s) {
+  if (!s) return 'غير منقطع';
+  const g = String(s.enrollmentGroup || '').trim();
+  if (g === 'منقطع' || g === 'غير منقطع') return g;
+  return getEnrollment(s) === 'مقيد' ? 'غير منقطع' : 'منقطع';
+}
+
+// كل حالات القيد الموجودة فعلاً في الداتا (تتحدث تلقائياً لو ظهرت حالة جديدة)
+function getEnrollmentOptions() {
+  const set = new Set(ENROLLMENT_OPTIONS);
+  (AppState.students || []).forEach(s => set.add(getEnrollment(s)));
+  return [...set];
+}
+
+// توحيد صيغ حالات القيد المتقاربة مع الاحتفاظ بالأصل
+function normalizeEnrollmentValue(raw) {
+  const v = String(raw || '').trim();
+  if (!v) return 'مقيد';
+  if (/^مقيد$/.test(v)) return 'مقيد';
+  if (/انقطاع/.test(v)) return 'انقطاع عن فصول';
+  if (/اعتذار|معتذر/.test(v)) return 'معتذر عن فصول';
+  if (/فصل|ايقاف|إيقاف|موقوف/.test(v)) return 'فصل تأديبي / إيقاف قيد';
+  return v;
+}
+
+function enrollmentGroupOf(raw) {
+  return normalizeEnrollmentValue(raw) === 'مقيد' ? 'غير منقطع' : 'منقطع';
+}
+
+// تعبئة فلاتر حالة القيد بكل الحالات الفعلية
+function populateEnrollmentFilters() {
+  const opts = getEnrollmentOptions();
+  const targets = [
+    ['filterEnrollment', 'حالة القيد (الكل)'],
+    ['reportEnrollmentFilter', 'الكل (جميع حالات القيد)']
+  ];
+  targets.forEach(([id, head]) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const cur = el.value;
+    el.innerHTML = `<option value="">${escapeHtml(head)}</option>` + opts.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+    el.value = cur && opts.includes(cur) ? cur : '';
+  });
+}
+
+function enrollmentColor(s) {
+  return getEnrollmentGroup(s) === 'منقطع' ? '#f97316' : 'var(--success)';
+}
+
+function enrollmentBadgeHtml(s) {
+  const e = escapeHtml(getEnrollment(s));
+  if (getEnrollmentGroup(s) === 'منقطع') {
+    return `<span class="badge-status fail" style="background: rgba(249, 115, 22, 0.18); color: #f97316;"><i class="fas fa-user-slash"></i> ${e}</span>`;
+  }
+  return `<span class="badge-status pass" style="background: rgba(16, 185, 129, 0.14); color: var(--success);"><i class="fas fa-user-check"></i> ${e}</span>`;
+}
+
+function enrollmentNoteText(s) {
+  const raw = (s && s.enrollmentRaw) ? String(s.enrollmentRaw).trim() : '';
+  const cur = getEnrollment(s);
+  if (raw && raw !== cur) return raw;
+  return cur;
+}
+
 // السنوات والفرق الدراسية
 const ACADEMIC_YEARS_LEVELS = [
   'السنة الاولى',
@@ -133,7 +208,13 @@ const AppState = {
     year: '',
     gender: '',
     status: '',
+    enrollment: '',
     academicYear: ''
+  },
+
+  // فلاتر الكشف المنبثق (داخل الكارت)
+  cardModalFilters: {
+    college: '', year: '', gender: '', status: '', enrollment: '', course: ''
   },
   
   // ترقيم الصفحات
@@ -220,7 +301,7 @@ function parseEgyptianNationalId(idStr) {
 // ============================================================================
 // مزامنة البيانات (Firebase & LocalStorage Synchronization)
 // ============================================================================
-const CURRENT_DATA_VERSION = '2026_10_06_DATA_V5_EXACT_MATCH';
+const CURRENT_DATA_VERSION = '2026_12_16_DATA_V7_ENROLLMENT_STATUS';
 
 async function forceReloadCleanMasterData(showConfirm = true) {
   if (showConfirm) {
@@ -239,69 +320,134 @@ async function forceReloadCleanMasterData(showConfirm = true) {
   }
 }
 
-async function initDataSync() {
-  updateConnectionBadge(false, 'جاري الاتصال بقاعدة البيانات...');
-  
-  // 1. فحص إصدار البيانات ومسح أي كاش قديم لتحديث كشوفات الداتا تلقائياً
-  const savedVersion = localStorage.getItem('militaryEdu_data_version');
-  if (savedVersion !== CURRENT_DATA_VERSION) {
-    console.log('Clearing old local data version and reloading master dataset...');
-    localStorage.removeItem('militaryEdu_students');
-    localStorage.setItem('militaryEdu_data_version', CURRENT_DATA_VERSION);
-    if (typeof INITIAL_SAMPLE_STUDENTS !== 'undefined') {
-      AppState.students = [...INITIAL_SAMPLE_STUDENTS];
-      saveLocalState();
-    }
-  } else {
-    loadLocalState();
-  }
 
-  // 2. محاولة جلب أحدث نسخة من Firebase
+// ============================================================================
+// كاش محلي سريع (IndexedDB) — الأرقام تظهر فوراً ثم يُحدَّث من السحابة في الخلفية
+// ============================================================================
+window.__perf = { start: (window.performance && performance.now()) || 0, firstNumbers: null, cloudSynced: null };
+
+const IDB_NAME = 'militaryEduCache';
+const IDB_STORE = 'kv';
+
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    if (!('indexedDB' in window)) return reject(new Error('indexedDB not available'));
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbGet(key) {
   try {
-    const response = await fetch(`${DB_BASE_URL}.json`, { cache: 'no-cache' });
-    if (response.ok) {
-      const data = await response.json();
-      if (data && data.students) {
-        // تحويل كائن الطلاب إلى مصفوفة
-        const studentList = Object.values(data.students);
-        AppState.students = studentList;
-        if (data.users) AppState.staffUsers = Object.values(data.users);
-        if (data.auditLogs) AppState.auditLogs = Object.values(data.auditLogs);
-        saveLocalState();
-        updateConnectionBadge(true, 'متصل بالقاعدة السحابية Firebase');
-      } else {
-        // إذا كانت القاعدة فارغة تماماً، نقوم بتغذيتها بالبيانات النموذجية
-        if (AppState.students.length === 0 && typeof INITIAL_SAMPLE_STUDENTS !== 'undefined') {
-          AppState.students = [...INITIAL_SAMPLE_STUDENTS];
-          saveLocalState();
-          await syncAllToFirebase();
-        }
-        updateConnectionBadge(true, 'متصل بالقاعدة السحابية (جاهزة)');
-      }
-    } else {
-      throw new Error('HTTP Status ' + response.status);
-    }
-  } catch (err) {
-    console.warn('Firebase sync warning:', err);
-    updateConnectionBadge(false, 'وضع محلي غير متصل (يعمل من الذاكرة المحلية)');
-    if (AppState.students.length === 0 && typeof INITIAL_SAMPLE_STUDENTS !== 'undefined') {
-      AppState.students = [...INITIAL_SAMPLE_STUDENTS];
-      saveLocalState();
-    }
-  }
+    const db = await idbOpen();
+    return await new Promise((res, rej) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const r = tx.objectStore(IDB_STORE).get(key);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+  } catch (e) { return null; }
+}
 
-  // ملء المستخدمين الافتراضيين إذا كانت القائمة فارغة
+async function idbSet(key, val) {
+  try {
+    const db = await idbOpen();
+    return await new Promise((res, rej) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(val, key);
+      tx.oncomplete = () => res(true);
+      tx.onerror = () => rej(tx.error);
+    });
+  } catch (e) { return false; }
+}
+
+let __studentsCacheTimer = null;
+function scheduleStudentsCacheWrite() {
+  clearTimeout(__studentsCacheTimer);
+  __studentsCacheTimer = setTimeout(() => {
+    idbSet('students', AppState.students);
+    idbSet('studentsVersion', CURRENT_DATA_VERSION);
+  }, 1500);
+}
+
+function ensureDefaultStaffUsers() {
   if (!AppState.staffUsers || AppState.staffUsers.length === 0) {
     AppState.staffUsers = [
       { id: 'staff_1', username: 'staff1', name: 'أ. مجدي عثمان - مسؤول شؤون الطلاب', role: 'staff', active: true, createdAt: '2024-10-01' },
       { id: 'staff_2', username: 'lotus_admin', name: 'م. إبراهيم شكري - مدخل بيانات', role: 'staff', active: true, createdAt: '2024-10-02' }
     ];
-    saveLocalState();
+    try { localStorage.setItem('militaryEdu_users', JSON.stringify(AppState.staffUsers)); } catch (e) {}
   }
-
-  refreshAllViews();
 }
 
+async function initDataSync() {
+  updateConnectionBadge(false, 'جارٍ التحديث من السحابة...');
+
+  // 1) رسم فوري من البيانات المدمجة في الملف (بدون أي انتظار)
+  if (!AppState.students || !AppState.students.length) {
+    if (typeof INITIAL_SAMPLE_STUDENTS !== 'undefined') AppState.students = INITIAL_SAMPLE_STUDENTS.slice();
+  }
+  ensureDefaultStaffUsers();
+  refreshAllViews();
+  updateConnectionBadge(true, 'جارٍ التحديث من السحابة...');
+
+  // 1ب) كاش IndexedDB (أحدث من المدمج) ثم إعادة رسم سريعة
+  let paintedFromCache = false;
+  try {
+    const savedVersion = localStorage.getItem('militaryEdu_data_version');
+    if (savedVersion === CURRENT_DATA_VERSION) {
+      const cached = await idbGet('students');
+      if (Array.isArray(cached) && cached.length) {
+        AppState.students = cached;
+        paintedFromCache = true;
+        refreshAllViews();
+        updateConnectionBadge(true, 'نسخة محفوظة على الجهاز — جارٍ التحديث من السحابة...');
+      }
+    } else {
+      try { localStorage.removeItem('militaryEdu_students'); } catch (e) {}
+      try { localStorage.setItem('militaryEdu_data_version', CURRENT_DATA_VERSION); } catch (e) {}
+    }
+  } catch (e) {}
+
+  // 2) تحديث في الخلفية من Firebase، ثم إعادة الرسم بالأحدث
+  try {
+    const response = await fetch(`${DB_BASE_URL}.json`, { cache: 'no-cache' });
+    if (!response.ok) throw new Error('HTTP Status ' + response.status);
+    const data = await response.json();
+    if (data && data.students) {
+      AppState.students = Object.values(data.students);
+      if (data.users) AppState.staffUsers = Object.values(data.users);
+      if (data.auditLogs) AppState.auditLogs = Object.values(data.auditLogs);
+      idbSet('students', AppState.students);
+      idbSet('studentsVersion', CURRENT_DATA_VERSION);
+      try {
+        localStorage.setItem('militaryEdu_users', JSON.stringify(AppState.staffUsers || []));
+        localStorage.setItem('militaryEdu_auditLogs', JSON.stringify(AppState.auditLogs || []));
+      } catch (e) {}
+      updateConnectionBadge(true, 'متصل بالقاعدة السحابية Firebase');
+    } else {
+      if (AppState.students.length === 0 && typeof INITIAL_SAMPLE_STUDENTS !== 'undefined') {
+        AppState.students = INITIAL_SAMPLE_STUDENTS.slice();
+        await syncAllToFirebase();
+      }
+      updateConnectionBadge(true, 'متصل بالقاعدة السحابية (جاهزة)');
+    }
+    if (window.__perf) window.__perf.cloudSynced = Math.round(performance.now());
+    refreshAllViews();
+  } catch (err) {
+    console.warn('Firebase sync warning:', err);
+    updateConnectionBadge(false, 'وضع محلي (يعمل من النسخة المحفوظة على الجهاز)');
+    if ((!AppState.students || AppState.students.length === 0) && typeof INITIAL_SAMPLE_STUDENTS !== 'undefined') {
+      AppState.students = INITIAL_SAMPLE_STUDENTS.slice();
+      refreshAllViews();
+    }
+  }
+}
 function updateConnectionBadge(isOnline, text) {
   AppState.isOnline = isOnline;
   const badge = document.getElementById('dbStatusBadge');
@@ -340,9 +486,10 @@ function loadLocalState() {
 
 function saveLocalState() {
   try {
-    localStorage.setItem('militaryEdu_students', JSON.stringify(AppState.students));
     localStorage.setItem('militaryEdu_users', JSON.stringify(AppState.staffUsers));
     localStorage.setItem('militaryEdu_auditLogs', JSON.stringify(AppState.auditLogs));
+    // بيانات الطلاب تُحفظ في IndexedDB (أكبر من سعة localStorage)
+    scheduleStudentsCacheWrite();
   } catch (e) {
     console.error('Error saving local state:', e);
   }
@@ -591,6 +738,9 @@ function renderDashboardStats() {
   if (document.getElementById('metricTotalFemales')) {
     document.getElementById('metricTotalFemales').textContent = females.length.toLocaleString('ar-EG');
   }
+
+  // كروت حالات القيد: كارت لكل حالة فعلية في الداتا
+  renderEnrollmentCards();
   if (document.getElementById('metricFemaleRate')) {
     document.getElementById('metricFemaleRate').textContent = 'الطالبات الإناث المقيدات بالجامعة';
   }
@@ -630,6 +780,9 @@ function renderDashboardStats() {
   // ملء جدول الموقف الإحصائي لكليات الجامعة
   renderDashboardCollegesTable();
 
+  // مصفوفة التقاطع: حالة القيد × الموقف
+  renderDashboardEnrollMatrix();
+
   // رسم المخططات البيانية (Chart.js)
   renderCharts(passed.length, failed.length, notAttended.length, males.length, females.length);
 }
@@ -638,7 +791,7 @@ function renderDashboardCollegesTable() {
   const tbody = document.getElementById('dashboardCollegeTableBody');
   if (!tbody) return;
 
-  let totList = 0, totM = 0, totF = 0, totP = 0, totFl = 0, totNa = 0;
+  let totList = 0, totM = 0, totF = 0, totP = 0, totFl = 0, totNa = 0, totEnrOk = 0, totEnrOff = 0;
 
   const rowsHtml = LOTUS_COLLEGES.map((col, idx) => {
     const list = AppState.students.filter(s => s.college === col || normalizeCollegeName(s.college) === normalizeCollegeName(col));
@@ -647,6 +800,8 @@ function renderDashboardCollegesTable() {
     const p = list.filter(s => s.status === 'pass').length;
     const fl = list.filter(s => s.status === 'fail').length;
     const na = list.filter(s => s.status === 'not_attended').length;
+    const enrOk = list.filter(s => getEnrollmentGroup(s) === 'غير منقطع').length;
+    const enrOff = list.filter(s => getEnrollmentGroup(s) === 'منقطع').length;
 
     totList += list.length;
     totM += m;
@@ -654,6 +809,8 @@ function renderDashboardCollegesTable() {
     totP += p;
     totFl += fl;
     totNa += na;
+    totEnrOk += enrOk;
+    totEnrOff += enrOff;
 
     return `
       <tr>
@@ -669,6 +826,12 @@ function renderDashboardCollegesTable() {
         </td>
         <td class="cell-female" style="cursor: pointer;" onclick="openCardModal('college_female', '${escapeHtml(col)}')" title="انقر لعرض كشف الطالبات الإناث بـ ${escapeHtml(col)} (${f.toLocaleString('ar-EG')})">
           ${f.toLocaleString('ar-EG')}
+        </td>
+        <td style="cursor: pointer; color: #10b981; font-weight: 700;" onclick="openCardModal('college_enrolled', '${escapeHtml(col)}')" title="انقر لعرض الطلاب غير المنقطعين بـ ${escapeHtml(col)} (${enrOk.toLocaleString('ar-EG')})">
+          ${enrOk.toLocaleString('ar-EG')}
+        </td>
+        <td style="cursor: pointer; color: #f97316; font-weight: 700;" onclick="openCardModal('college_discontinued', '${escapeHtml(col)}')" title="انقر لعرض الطلاب المنقطعين بـ ${escapeHtml(col)} (${enrOff.toLocaleString('ar-EG')})">
+          ${enrOff.toLocaleString('ar-EG')}
         </td>
         <td class="cell-pass" style="cursor: pointer;" onclick="openCardModal('college_pass', '${escapeHtml(col)}')" title="انقر لعرض كشف الطلاب الحاصلين بـ ${escapeHtml(col)} (${p.toLocaleString('ar-EG')})">
           ${p.toLocaleString('ar-EG')}
@@ -697,6 +860,12 @@ function renderDashboardCollegesTable() {
       <td class="cell-female" style="cursor: pointer;" onclick="openCardModal('female')" title="انقر لعرض إجمالي الطالبات الإناث بالجامعة (${totF.toLocaleString('ar-EG')})">
         ${totF.toLocaleString('ar-EG')}
       </td>
+      <td style="cursor: pointer; color: #10b981; font-weight: 800;" onclick="openCardModal('enrolled')" title="انقر لعرض إجمالي غير المنقطعين بالجامعة (${totEnrOk.toLocaleString('ar-EG')})">
+        ${totEnrOk.toLocaleString('ar-EG')}
+      </td>
+      <td style="cursor: pointer; color: #f97316; font-weight: 800;" onclick="openCardModal('discontinued')" title="انقر لعرض إجمالي المنقطعين بالجامعة (${totEnrOff.toLocaleString('ar-EG')})">
+        ${totEnrOff.toLocaleString('ar-EG')}
+      </td>
       <td class="cell-pass" style="cursor: pointer;" onclick="openCardModal('pass')" title="انقر لعرض إجمالي الحاصلين بالجامعة (${totP.toLocaleString('ar-EG')})">
         ${totP.toLocaleString('ar-EG')}
       </td>
@@ -710,6 +879,67 @@ function renderDashboardCollegesTable() {
   `;
 
   tbody.innerHTML = rowsHtml + footerHtml;
+}
+
+// كروت حالات القيد (مقيد / انقطاع عن فصول / معتذر عن فصول / فصل تأديبي ...) - كل حالة كما هي
+function renderEnrollmentCards() {
+  const box = document.getElementById('enrollmentCardsRow');
+  if (!box) return;
+  const students = AppState.students || [];
+  const total = students.length || 1;
+  const options = getEnrollmentOptions();
+  box.innerHTML = options.map((val, i) => {
+    const list = students.filter(s => getEnrollment(s) === val);
+    const pct = ((list.length / total) * 100).toFixed(1);
+    const group = list.length && getEnrollmentGroup(list[0]) === 'منقطع' ? 'منقطع' : 'غير منقطع';
+    const color = group === 'منقطع' ? '#f97316' : '#10b981';
+    const icon = group === 'منقطع' ? 'fa-user-slash' : 'fa-user-check';
+    return `
+      <div class="metric-card" data-card-type="enroll_value" data-card-value="${escapeHtml(val)}" title="انقر لعرض كشف الطلاب بحالة: ${escapeHtml(val)}" style="border-right: 5px solid ${color}; cursor: pointer;">
+        <div class="metric-icon-wrap" style="background: ${color}22; color: ${color};">
+          <i class="fas ${icon}"></i>
+        </div>
+        <div class="metric-content" style="flex:1;">
+          <div class="metric-title">حالة القيد: ${escapeHtml(val)}</div>
+          <div class="metric-value" style="font-size:1.45rem;">${list.length.toLocaleString('ar-EG')}</div>
+          <div class="metric-sub">${pct}% من إجمالي ${total.toLocaleString('ar-EG')} طالب</div>
+        </div>
+      </div>`;
+  }).join('');
+  box.querySelectorAll('[data-card-type="enroll_value"]').forEach(el => {
+    el.addEventListener('click', () => openCardModal('enroll_value', el.getAttribute('data-card-value')));
+  });
+}
+
+// مصفوفة التقاطع: حالة القيد × موقف الدورة (مع النسب)
+function renderDashboardEnrollMatrix() {
+  const tbody = document.getElementById('dashboardEnrollMatrixBody');
+  if (!tbody) return;
+  const students = AppState.students;
+  const build = (label, list, cardType) => {
+    const p = list.filter(s => s.status === 'pass').length;
+    const f = list.filter(s => s.status === 'fail').length;
+    const n = list.filter(s => s.status === 'not_attended').length;
+    const tot = list.length;
+    const rate = tot > 0 ? ((p / tot) * 100).toFixed(1) : '0';
+    const arg = label.replace(/'/g, "\\'");
+    return `<tr>
+      <td style="text-align: right; font-weight: 800;">${label}</td>
+      <td class="cell-pass" style="cursor:pointer;" onclick="openCardModal('enroll_value','${arg}','pass')">${p.toLocaleString('ar-EG')}</td>
+      <td class="cell-fail" style="cursor:pointer;" onclick="openCardModal('enroll_value','${arg}','fail')">${f.toLocaleString('ar-EG')}</td>
+      <td class="cell-pending" style="cursor:pointer;" onclick="openCardModal('enroll_value','${arg}','not_attended')">${n.toLocaleString('ar-EG')}</td>
+      <td class="cell-total" style="cursor:pointer;" onclick="openCardModal('enroll_value','${arg}')"><strong>${tot.toLocaleString('ar-EG')}</strong></td>
+      <td style="font-weight: 800; color: var(--gold);">${rate}%</td>
+    </tr>`;
+  };
+  const options = getEnrollmentOptions();
+  let html = '';
+  options.forEach(val => {
+    const list = students.filter(s => getEnrollment(s) === val);
+    html += build(val, list, 'x');
+  });
+  html += build('الإجمالي العام', students, 'x');
+  tbody.innerHTML = html;
 }
 
 function renderCharts(passedCount, failedCount, notAttendedCount, maleCount, femaleCount) {
@@ -1099,7 +1329,8 @@ function getFilteredStudents() {
       const matchPhone = (s.phone || '').toLowerCase().includes(q);
       const matchSpec = (s.specialization || '').toLowerCase().includes(q);
       const matchCourse = (s.course || '').toLowerCase().includes(q);
-      if (!matchName && !matchCode && !matchNid && !matchPhone && !matchSpec && !matchCourse) return false;
+      const matchEnroll = getEnrollment(s).includes(q) || String(s.enrollmentNote || '').includes(q);
+      if (!matchName && !matchCode && !matchNid && !matchPhone && !matchSpec && !matchCourse && !matchEnroll) return false;
     }
 
     // تصفية الكلية
@@ -1122,6 +1353,9 @@ function getFilteredStudents() {
 
     // تصفية الموقف (pass, fail, not_attended)
     if (f.status && s.status !== f.status) return false;
+
+    // تصفية حالة القيد (منقطع / غير منقطع)
+    if (f.enrollment && getEnrollment(s) !== f.enrollment) return false;
 
     // تصفية العام الدراسي
     if (f.academicYear && s.academicYear !== f.academicYear) return false;
@@ -1156,7 +1390,7 @@ function renderStudentsTable() {
   if (pagedRows.length === 0) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="11" style="text-align:center; padding: 40px; color: var(--text-muted);">
+        <td colspan="12" style="text-align:center; padding: 40px; color: var(--text-muted);">
           <i class="fas fa-search" style="font-size: 32px; margin-bottom: 12px; color: var(--gold); display:block;"></i>
           لا توجد بيانات مطابقة لمعايير البحث والتصفية الحالية
         </td>
@@ -1239,6 +1473,7 @@ function renderStudentsTable() {
         </td>
         <td>${escapeHtml(s.year || '-')}</td>
         <td>${statusBadge}</td>
+        <td>${enrollmentBadgeHtml(s)}</td>
         <td>${courseDetail}</td>
         <td style="white-space: nowrap; text-align: center;">
           <div style="display:flex; justify-content: center; gap: 4px;">
@@ -1385,6 +1620,10 @@ function openStudentDossier(identifier) {
             <td>${escapeHtml(student.academicYear || '-')}</td>
           </tr>
           <tr>
+            <td class="label-col">حالة القيد:</td>
+            <td><strong style="color: ${enrollmentColor(student)};">${escapeHtml(getEnrollment(student))}</strong>${enrollmentNoteText(student) !== getEnrollment(student) ? ` <span style="font-size:0.8rem; color: var(--text-muted);">(${escapeHtml(enrollmentNoteText(student))})</span>` : ''}</td>
+          </tr>
+          <tr>
             <td class="label-col">موقف التربية العسكرية:</td>
             <td><strong>${student.status === 'pass' ? 'حاصل على دورة التربية العسكرية (اجتياز)' : student.status === 'fail' ? 'غير حاصل (لم يجتز - باقٍ للإعادة)' : 'مستهدف للدورات القادمة (لم يدخل أي دورة بعد)'}</strong></td>
           </tr>
@@ -1491,6 +1730,11 @@ function getFilteredStudentsForReports() {
   const gender = document.getElementById('reportGenderFilter')?.value || '';
   const course = document.getElementById('reportCourseFilter')?.value || '';
   const status = document.getElementById('reportStatusFilter')?.value || '';
+  const enrollment = document.getElementById('reportEnrollmentFilter')?.value || '';
+
+  if (enrollment) {
+    list = list.filter(s => getEnrollment(s) === enrollment);
+  }
 
   if (college) {
     list = list.filter(s => s.college === college || normalizeCollegeName(s.college) === normalizeCollegeName(college));
@@ -1519,8 +1763,10 @@ function getActiveFiltersDescription() {
   const gender = document.getElementById('reportGenderFilter')?.value;
   const course = document.getElementById('reportCourseFilter')?.value;
   const status = document.getElementById('reportStatusFilter')?.value;
+  const enrollment = document.getElementById('reportEnrollmentFilter')?.value;
 
   if (college) parts.push(`الكلية: ${college}`);
+  if (enrollment) parts.push(`حالة القيد: ${enrollment}`);
   if (year) parts.push(`الفرقة: ${year}`);
   if (gender) parts.push(`النوع: ${gender === 'male' ? 'ذكور فقط' : 'إناث فقط'}`);
   if (status) parts.push(`الموقف: ${status === 'pass' ? 'حاصل' : status === 'fail' ? 'غير حاصل' : 'لم يدخل بعد'}`);
@@ -1552,12 +1798,14 @@ function resetReportFilters() {
   const genderEl = document.getElementById('reportGenderFilter');
   const statusEl = document.getElementById('reportStatusFilter');
   const courseEl = document.getElementById('reportCourseFilter');
+  const enrollmentEl = document.getElementById('reportEnrollmentFilter');
 
   if (collegeEl) collegeEl.value = '';
   if (yearEl) yearEl.value = '';
   if (genderEl) genderEl.value = '';
   if (statusEl) statusEl.value = '';
   if (courseEl) courseEl.value = '';
+  if (enrollmentEl) enrollmentEl.value = '';
 
   renderSelectedReport();
   showToast('تمت إعادة ضبط فلاتر وخيارات التقارير بنجاح', 'info');
@@ -1567,6 +1815,9 @@ function renderSelectedReport() {
   const reportType = document.getElementById('reportTypeSelector')?.value || 'officialLetter';
   const container = document.getElementById('reportPreviewArea');
   if (!container) return;
+
+  const matrixField = document.getElementById('matrixDimensionField');
+  if (matrixField) matrixField.style.display = (reportType === 'enrollmentMatrix') ? '' : 'none';
 
   if (reportType === 'officialLetter') {
     // 1. تقرير الإحصائية الرسمية المعتمدة (حاصل / غير حاصل / إجمالي)
@@ -1589,6 +1840,9 @@ function renderSelectedReport() {
   } else if (reportType === 'collegeSummary') {
     // 7. ملخص الكليات وتخصصاتها
     renderCollegesSummaryReport(container);
+  } else if (reportType === 'enrollmentMatrix') {
+    // 8. تقاطعات حالة القيد والنتائج
+    renderEnrollmentMatrixReport(container);
   }
 }
 
@@ -1598,6 +1852,152 @@ function renderSelectedReport() {
  * مع التوازن الحسابي الدقيق: حاصل + غير حاصل = إجمالي
  * وربط كامل مع منظومة الفلاتر المتعددة
  */
+
+// ============================================================================
+// 8. تقرير التقاطعات: حالة القيد / الكلية / الفرقة / النوع × (اجتاز / لم يجتز / لم يدخل)
+// ============================================================================
+function buildMatrixRows(list, dim) {
+  const rowOf = (label, items, meta) => {
+    const p = items.filter(s => s.status === 'pass').length;
+    const f = items.filter(s => s.status === 'fail').length;
+    const n = items.filter(s => s.status === 'not_attended').length;
+    return { label, meta: meta || '', pass: p, fail: f, notAtt: n, total: items.length, rate: items.length ? ((p / items.length) * 100).toFixed(1) : '0' };
+  };
+  const rows = [];
+  if (dim === 'enrollment') {
+    getEnrollmentOptions().forEach(e => rows.push(rowOf(e, list.filter(s => getEnrollment(s) === e))));
+  } else if (dim === 'enrollment_group') {
+    ['غير منقطع', 'منقطع'].forEach(g => rows.push(rowOf(g, list.filter(s => getEnrollmentGroup(s) === g))));
+  } else if (dim === 'college') {
+    const colleges = [...new Set(list.map(s => s.college).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar'));
+    colleges.forEach(c => rows.push(rowOf(c, list.filter(s => s.college === c))));
+  } else if (dim === 'year') {
+    ACADEMIC_YEARS_LEVELS.forEach(y => {
+      const items = list.filter(s => s.year === y || normalizeYearName(s.year) === normalizeYearName(y));
+      if (items.length) rows.push(rowOf(y, items));
+    });
+  } else if (dim === 'gender') {
+    rows.push(rowOf('الطلبة الذكور', list.filter(s => s.gender === 'male')));
+    rows.push(rowOf('الطالبات الإناث', list.filter(s => s.gender === 'female')));
+  } else if (dim === 'enrollment_college') {
+    const colleges = [...new Set(list.map(s => s.college).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar'));
+    colleges.forEach(c => {
+      getEnrollmentOptions().forEach(e => {
+        rows.push(rowOf(`${c} - ${e}`, list.filter(s => s.college === c && getEnrollment(s) === e), c));
+      });
+    });
+  }
+  return rows;
+}
+
+function matrixTableHtml(rows, dim, title, filterDesc) {
+  const totals = rows.reduce((a, r) => ({ pass: a.pass + r.pass, fail: a.fail + r.fail, notAtt: a.notAtt + r.notAtt, total: a.total + r.total }), { pass: 0, fail: 0, notAtt: 0, total: 0 });
+  const dimLabel = { enrollment: 'حالة القيد', enrollment_group: 'حالة القيد (تجميع)', college: 'الكلية', year: 'الفرقة الدراسية', gender: 'النوع', enrollment_college: 'حالة القيد داخل كل كلية' }[dim] || 'حالة القيد';
+  return `
+    <div class="report-sheet-card">
+      <div style="text-align: center; margin-bottom: 18px;">
+        <h2 style="font-size: 1.55rem; font-weight: 900; color: var(--primary); margin-bottom: 6px;">جامعة اللوتس بالمنيا</h2>
+        <div style="display:inline-block; padding: 4px 14px; background: var(--bg-alt); border-radius: var(--radius-full); font-size: 0.8rem; font-weight: 700; color: var(--primary); margin-bottom: 8px; border: 1px solid var(--border-color);">إدارة التربية العسكرية والتربية الوطنية</div>
+        <h3 style="font-size: 1.2rem; font-weight: 900; color: var(--text-main);">${title}</h3>
+        <p style="color: var(--text-muted); font-size: 0.85rem;">مصفوفة التقاطع حسب: <strong style="color: var(--gold);">${dimLabel}</strong> | إجمالي السجلات: <strong>${totals.total.toLocaleString('ar-EG')}</strong>${filterDesc ? ` | نطاق التصفية: <strong style="color:var(--gold);">${escapeHtml(filterDesc)}</strong>` : ''}</p>
+      </div>
+      <div class="table-responsive">
+        <table class="custom-table official-print-table" style="text-align: center;">
+          <thead>
+            <tr>
+              <th style="text-align: right;">${dimLabel}</th>
+              <th class="cell-pass">حاصل (اجتاز)</th>
+              <th class="cell-fail">غير حاصل (لم يجتز)</th>
+              <th class="cell-pending">لم يدخل أي دورة</th>
+              <th class="cell-total">الإجمالي</th>
+              <th>نسبة الاجتياز</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(r => `
+              <tr>
+                <td style="text-align: right; font-weight: 700;">${escapeHtml(r.label)}</td>
+                <td class="cell-pass">${r.pass.toLocaleString('ar-EG')}</td>
+                <td class="cell-fail">${r.fail.toLocaleString('ar-EG')}</td>
+                <td class="cell-pending">${r.notAtt.toLocaleString('ar-EG')}</td>
+                <td class="cell-total"><strong>${r.total.toLocaleString('ar-EG')}</strong></td>
+                <td style="font-weight: 800; color: var(--gold);">${r.rate}%</td>
+              </tr>`).join('')}
+            <tr style="border-top: 3px solid var(--primary); font-weight: 900;">
+              <td style="text-align: right; color: var(--primary);">الإجمــــــــــــالي العــــــــــام</td>
+              <td class="cell-pass">${totals.pass.toLocaleString('ar-EG')}</td>
+              <td class="cell-fail">${totals.fail.toLocaleString('ar-EG')}</td>
+              <td class="cell-pending">${totals.notAtt.toLocaleString('ar-EG')}</td>
+              <td class="cell-total">${totals.total.toLocaleString('ar-EG')}</td>
+              <td style="color: var(--gold);">${totals.total ? ((totals.pass / totals.total) * 100).toFixed(1) : '0'}%</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+}
+
+// نسخة الطباعة النظيفة (أبيض/أسود) لمصفوفة التقاطعات
+function matrixPrintHtml(rows, dim, title, filterDesc) {
+  const totals = rows.reduce((a, r) => ({ pass: a.pass + r.pass, fail: a.fail + r.fail, notAtt: a.notAtt + r.notAtt, total: a.total + r.total }), { pass: 0, fail: 0, notAtt: 0, total: 0 });
+  const dimLabel = { enrollment: 'حالة القيد', enrollment_group: 'حالة القيد (تجميع)', college: 'الكلية', year: 'الفرقة الدراسية', gender: 'النوع', enrollment_college: 'حالة القيد داخل كل كلية' }[dim] || 'حالة القيد';
+  return `
+    <div class="clean-print-header">
+      <div class="clean-print-univ">جامعة اللوتس بالمنيا</div>
+      <div class="clean-print-title">${title}</div>
+      <div style="font-size: 9pt; color: #333; margin-top: 3px;">
+        إدارة التربية العسكرية والتربية الوطنية | مصفوفة التقاطع حسب: ${dimLabel} | إجمالي السجلات: ${totals.total.toLocaleString('ar-EG')}${filterDesc ? ` | نطاق التصفية: ${escapeHtml(filterDesc)}` : ''}
+      </div>
+    </div>
+    <table class="official-print-table" style="text-align: center; width: 100%;">
+      <thead>
+        <tr>
+          <th style="text-align: right;">${dimLabel}</th>
+          <th>حاصل (اجتاز)</th>
+          <th>غير حاصل (لم يجتز)</th>
+          <th>لم يدخل أي دورة</th>
+          <th>الإجمالي</th>
+          <th>نسبة الاجتياز</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${rows.map(r => `
+          <tr>
+            <td style="text-align: right; font-weight: 700;">${escapeHtml(r.label)}</td>
+            <td>${r.pass.toLocaleString('ar-EG')}</td>
+            <td>${r.fail.toLocaleString('ar-EG')}</td>
+            <td>${r.notAtt.toLocaleString('ar-EG')}</td>
+            <td><strong>${r.total.toLocaleString('ar-EG')}</strong></td>
+            <td>${r.rate}%</td>
+          </tr>`).join('')}
+        <tr style="border-top: 2px solid #000; font-weight: 900; background: #f1f5f9;">
+          <td style="text-align: right;">الإجمــــــــــــالي العــــــــــام</td>
+          <td>${totals.pass.toLocaleString('ar-EG')}</td>
+          <td>${totals.fail.toLocaleString('ar-EG')}</td>
+          <td>${totals.notAtt.toLocaleString('ar-EG')}</td>
+          <td>${totals.total.toLocaleString('ar-EG')}</td>
+          <td>${totals.total ? ((totals.pass / totals.total) * 100).toFixed(1) : '0'}%</td>
+        </tr>
+      </tbody>
+    </table>
+    <div style="margin-top: 10px; font-size: 9pt; display: flex; justify-content: space-between; border-top: 1px dotted #999; padding-top: 6px;">
+      <span>تاريخ الطباعة: ${new Date().toLocaleDateString('ar-EG')}</span>
+      <span>جامعة اللوتس بالمنيا | نظام إدارة التربية العسكرية والتربية الوطنية | تصميم مهندس بولس سمير</span>
+    </div>`;
+}
+
+function renderEnrollmentMatrixReport(container) {
+  const list = getFilteredStudentsForReports();
+  updateReportFilterNotice(list.length);
+  const filterDesc = getActiveFiltersDescription();
+  const dim = document.getElementById('reportMatrixDimension')?.value || 'enrollment';
+  const rows = buildMatrixRows(list, dim);
+  const title = 'تقرير التقاطعات الإحصائية: حالة القيد × موقف دورة التربية العسكرية';
+  container.innerHTML = matrixTableHtml(rows, dim, title, filterDesc);
+  setupPrintView(matrixPrintHtml(rows, dim, title, filterDesc));
+  preparePrintOrientation(true);
+}
+
 function renderOfficialStatisticalReport(container) {
   const filteredStudents = getFilteredStudentsForReports();
   updateReportFilterNotice(filteredStudents.length);
@@ -2041,6 +2441,7 @@ function renderPassedStudentsReport(container) {
               <th>الكلية</th>
               <th>التخصص / الشعبة</th>
               <th>الفرقة الدراسية</th>
+              <th>حالة القيد</th>
               <th>الدورة المقيد بها / المنجزة</th>
             </tr>
           </thead>
@@ -2057,6 +2458,7 @@ function renderPassedStudentsReport(container) {
                 <td>${escapeHtml(s.college || '-')}</td>
                 <td><span style="font-weight:700; color: var(--gold-dark);">${escapeHtml(s.specialization || s.college || '-')}</span></td>
                 <td>${escapeHtml(s.year || '-')}</td>
+                <td>${escapeHtml(getEnrollment(s))}</td>
                 <td><span style="font-weight:700; color: var(--success);">${escapeHtml(courseInfo.display)}</span></td>
               </tr>
             `}).join('')}
@@ -2098,6 +2500,7 @@ function renderFailedStudentsReport(container) {
               <th>الكلية</th>
               <th>التخصص / الشعبة</th>
               <th>الفرقة الدراسية</th>
+              <th>حالة القيد</th>
               <th>الموقف / الدورة</th>
             </tr>
           </thead>
@@ -2114,6 +2517,7 @@ function renderFailedStudentsReport(container) {
                 <td>${escapeHtml(s.college || '-')}</td>
                 <td><span style="font-weight:700; color: var(--gold-dark);">${escapeHtml(s.specialization || s.college || '-')}</span></td>
                 <td>${escapeHtml(s.year || '-')}</td>
+                <td>${escapeHtml(getEnrollment(s))}</td>
                 <td><span style="font-weight:700; color: var(--danger);">${courseInfo.course ? `${escapeHtml(courseInfo.course)} (باقٍ للإعادة)` : 'غير حاصل (لم يجتز)'}</span></td>
               </tr>
             `}).join('')}
@@ -2155,6 +2559,7 @@ function renderNotAttendedStudentsReport(container) {
               <th>الكلية</th>
               <th>التخصص / الشعبة</th>
               <th>الفرقة الدراسية</th>
+              <th>حالة القيد</th>
               <th>الموقف الحالي</th>
             </tr>
           </thead>
@@ -2169,6 +2574,7 @@ function renderNotAttendedStudentsReport(container) {
                 <td>${escapeHtml(s.college || '-')}</td>
                 <td><span style="font-weight:700; color: var(--gold-dark);">${escapeHtml(s.specialization || s.college || '-')}</span></td>
                 <td>${escapeHtml(s.year || '-')}</td>
+                <td>${escapeHtml(getEnrollment(s))}</td>
                 <td><span style="font-weight:700; color: var(--warning-text); background: rgba(245, 158, 11, 0.12); padding:2px 8px; border-radius:4px; border:1px solid rgba(245, 158, 11, 0.3);">لم يدخل أي دورة بعد</span></td>
               </tr>
             `).join('')}
@@ -2209,6 +2615,7 @@ function renderAllStudentsReport(container) {
               <th>الكلية</th>
               <th>التخصص / الشعبة</th>
               <th>الفرقة</th>
+              <th>حالة القيد</th>
               <th>موقف الدورة</th>
               <th>الدورة المقيد بها / المنجزة</th>
             </tr>
@@ -2226,6 +2633,7 @@ function renderAllStudentsReport(container) {
                 <td>${escapeHtml(s.college || '-')}</td>
                 <td><span style="font-weight:700; color: var(--gold-dark);">${escapeHtml(s.specialization || s.college || '-')}</span></td>
                 <td>${escapeHtml(s.year || '-')}</td>
+                <td>${escapeHtml(getEnrollment(s))}</td>
                 <td>${s.status === 'pass' ? '<span style="color:var(--success); font-weight:700;">حاصل</span>' : s.status === 'fail' ? '<span style="color:var(--danger); font-weight:700;">غير حاصل</span>' : '<span style="color:var(--warning-text); font-weight:700;">لم يدخل بعد</span>'}</td>
                 <td>${escapeHtml(courseInfo.display)}</td>
               </tr>
@@ -2254,11 +2662,15 @@ function renderCollegesSummaryReport(container) {
     const passed = list.filter(s => s.status === 'pass');
     const failed = list.filter(s => s.status === 'fail');
     const notAttended = list.filter(s => s.status === 'not_attended');
+    const enrollOk = list.filter(s => getEnrollmentGroup(s) === 'غير منقطع');
+    const enrollOff = list.filter(s => getEnrollmentGroup(s) === 'منقطع');
     return {
       college: col,
       total: list.length,
       males: males.length,
       females: females.length,
+      enrollOk: enrollOk.length,
+      enrollOff: enrollOff.length,
       passed: passed.length,
       failed: failed.length,
       notAttended: notAttended.length,
@@ -2270,10 +2682,12 @@ function renderCollegesSummaryReport(container) {
     total: acc.total + st.total,
     males: acc.males + st.males,
     females: acc.females + st.females,
+    enrollOk: acc.enrollOk + st.enrollOk,
+    enrollOff: acc.enrollOff + st.enrollOff,
     passed: acc.passed + st.passed,
     failed: acc.failed + st.failed,
     notAttended: acc.notAttended + st.notAttended
-  }), { total: 0, males: 0, females: 0, passed: 0, failed: 0, notAttended: 0 });
+  }), { total: 0, males: 0, females: 0, enrollOk: 0, enrollOff: 0, passed: 0, failed: 0, notAttended: 0 });
 
   const html = `
     <div class="report-sheet-card">
@@ -2292,6 +2706,8 @@ function renderCollegesSummaryReport(container) {
               <th>إجمالي الطلاب</th>
               <th>ذكور</th>
               <th>إناث</th>
+              <th>غير منقطع</th>
+              <th>منقطع</th>
               <th>حاصلين (اجتاز)</th>
               <th>لم يجتازوا (راسب)</th>
               <th>لم يدخلوا بعد</th>
@@ -2305,6 +2721,8 @@ function renderCollegesSummaryReport(container) {
                 <td><strong>${st.total.toLocaleString('ar-EG')}</strong></td>
                 <td>${st.males.toLocaleString('ar-EG')}</td>
                 <td>${st.females.toLocaleString('ar-EG')}</td>
+                <td style="color: #10b981; font-weight: 700;">${st.enrollOk.toLocaleString('ar-EG')}</td>
+                <td style="color: #f97316; font-weight: 700;">${st.enrollOff.toLocaleString('ar-EG')}</td>
                 <td style="color: var(--success); font-weight: 700;">${st.passed.toLocaleString('ar-EG')}</td>
                 <td style="color: var(--danger); font-weight: 700;">${st.failed.toLocaleString('ar-EG')}</td>
                 <td style="color: var(--warning-text); font-weight: 700;">${st.notAttended.toLocaleString('ar-EG')}</td>
@@ -2317,6 +2735,8 @@ function renderCollegesSummaryReport(container) {
               <td>${totals.total.toLocaleString('ar-EG')}</td>
               <td>${totals.males.toLocaleString('ar-EG')}</td>
               <td>${totals.females.toLocaleString('ar-EG')}</td>
+              <td style="color: #10b981;">${totals.enrollOk.toLocaleString('ar-EG')}</td>
+              <td style="color: #f97316;">${totals.enrollOff.toLocaleString('ar-EG')}</td>
               <td style="color: var(--success);">${totals.passed.toLocaleString('ar-EG')}</td>
               <td style="color: var(--danger);">${totals.failed.toLocaleString('ar-EG')}</td>
               <td style="color: var(--warning-text);">${totals.notAttended.toLocaleString('ar-EG')}</td>
@@ -2344,6 +2764,8 @@ function renderCollegesSummaryReport(container) {
           <th>إجمالي الطلاب</th>
           <th>ذكور</th>
           <th>إناث</th>
+          <th>غير منقطع</th>
+          <th>منقطع</th>
           <th>حاصلين (اجتاز)</th>
           <th>لم يجتازوا (راسب)</th>
           <th>لم يدخلوا بعد</th>
@@ -2357,6 +2779,8 @@ function renderCollegesSummaryReport(container) {
             <td><strong>${st.total}</strong></td>
             <td>${st.males}</td>
             <td>${st.females}</td>
+            <td>${st.enrollOk}</td>
+            <td>${st.enrollOff}</td>
             <td>${st.passed}</td>
             <td>${st.failed}</td>
             <td>${st.notAttended}</td>
@@ -2369,6 +2793,8 @@ function renderCollegesSummaryReport(container) {
           <td>${totals.total}</td>
           <td>${totals.males}</td>
           <td>${totals.females}</td>
+          <td>${totals.enrollOk}</td>
+          <td>${totals.enrollOff}</td>
           <td>${totals.passed}</td>
           <td>${totals.failed}</td>
           <td>${totals.notAttended}</td>
@@ -2451,6 +2877,7 @@ function setupPrintViewForStudentList(reportTitle, studentList) {
           <th>الكلية</th>
           <th>التخصص / الشعبة</th>
           <th>الفرقة</th>
+          <th>حالة القيد</th>
           <th>الموقف</th>
           <th>الدورة المقيد بها / المنجزة</th>
         </tr>
@@ -2468,6 +2895,7 @@ function setupPrintViewForStudentList(reportTitle, studentList) {
             <td>${escapeHtml(s.college || '-')}</td>
             <td>${escapeHtml(s.specialization || s.college || '-')}</td>
             <td>${escapeHtml(s.year || '-')}</td>
+            <td>${escapeHtml(getEnrollment(s))}</td>
             <td>${s.status === 'pass' ? 'حاصل (اجتاز)' : s.status === 'fail' ? 'غير حاصل (لم يجتز)' : 'لم يدخل أي دورة بعد'}</td>
             <td>${escapeHtml(courseInfo.display)}</td>
           </tr>
@@ -2494,7 +2922,7 @@ function exportCurrentReportToExcel() {
       ['جامعة اللوتس بالمنيا - إدارة التربية العسكرية والتربية الوطنية'],
       [`كشف الطلاب المصفى - العدد: ${list.length} طالب وطالبة`],
       [],
-      ['م', 'كود الطالب', 'الرقم القومي', 'اسم الطالب بالكامل', 'النوع', 'الكلية', 'التخصص / الشعبة', 'الفرقة', 'موقف الدورة', 'الدورة المقيد بها / المنجزة']
+      ['م', 'كود الطالب', 'الرقم القومي', 'اسم الطالب بالكامل', 'النوع', 'الكلية', 'التخصص / الشعبة', 'الفرقة', 'حالة القيد', 'موقف الدورة', 'الدورة المقيد بها / المنجزة']
     ];
     list.forEach((s, idx) => {
       const courseInfo = getCleanCourseAndGrade(s);
@@ -2507,6 +2935,7 @@ function exportCurrentReportToExcel() {
         s.college || '',
         s.specialization || s.college || '',
         s.year || '',
+        getEnrollment(s),
         s.status === 'pass' ? 'حاصل (اجتاز)' : s.status === 'fail' ? 'غير حاصل (لم يجتز)' : 'لم يدخل أي دورة بعد',
         courseInfo.plainText
       ]);
@@ -2853,11 +3282,7 @@ function validateAndPreviewUploadedRows(rows, uploadType) {
     if (matchedIndex === -1 && code) {
       matchedIndex = AppState.students.findIndex(s => cleanStudentCode(s.code) === code);
     }
-    if (matchedIndex === -1 && name && name.length >= 6) {
-      const normName = normalizeKey(name);
-      matchedIndex = AppState.students.findIndex(s => normalizeKey(s.name) === normName);
-    }
-
+    // المطابقة بالاسم أُلغيت: المعرّف الأساسي هو الرقم القومي ثم كود الطالب فقط
     if (matchedIndex >= 0) {
       matchedStudent = AppState.students[matchedIndex];
     }
@@ -2881,15 +3306,25 @@ function validateAndPreviewUploadedRows(rows, uploadType) {
     const specRaw = norm['تخصصرئيسي'] || norm['التخصص'] || norm['الشعبه'] || norm['الشعبة'] || '';
     const yearRaw = norm['الفرقه'] || norm['الفرقة'] || norm['الفرقهالدراسيه'] || norm['السنه'] || norm['السنة'] || norm['level'] || norm['year'] || '';
     const academicYear = norm['العامالدراسي'] || norm['العامالجامعي'] || norm['العام'] || norm['academicyear'] || '2024/2025';
-    const phone = String(norm['رقمالهاتف'] || norm['الهاتف'] || norm['الموبايل'] || norm['phone'] || norm['mobile'] || '').trim();
+    const phone = String(norm['رقمالهاتف'] || norm['الهاتف'] || norm['الموبايل'] || norm['المحمول'] || norm['phone'] || norm['mobile'] || '').trim();
+
+    // حالة القيد: منقطع / غير منقطع
+    const enrollRaw = String(norm['حالةالقيد'] || norm['حالهالقيد'] || norm['حالةالقيدالدراسية'] || norm['enrollment'] || norm['حالةالطالب'] || '').trim();
+    let enrollment = matchedStudent ? getEnrollment(matchedStudent) : 'مقيد';
+    let enrollmentNote = matchedStudent ? (matchedStudent.enrollmentRaw || '') : '';
+    if (enrollRaw) {
+      enrollment = normalizeEnrollmentValue(enrollRaw);
+      enrollmentNote = enrollRaw;
+    }
 
     let college = normalizeCollegeName(collegeRaw || specRaw);
     if (!college && matchedStudent) college = matchedStudent.college;
-    if (!college) college = 'كلية التمريض';
+    if (!college) college = ''; // لا يتم افتراض كلية بدون دليل
 
-    let year = normalizeYearName(yearRaw);
+    // normalizeYearName('') تُرجع «السنة الاولى» لذلك لا تُنادى إلا عند وجود قيمة فعلية
+    let year = yearRaw ? normalizeYearName(yearRaw) : '';
     if (!year && matchedStudent) year = matchedStudent.year;
-    if (!year) year = 'السنة الاولى';
+    if (!year) year = ''; // لا يتم افتراض فرقة بدون دليل
 
     let specialization = specRaw ? String(specRaw).trim() : (matchedStudent ? matchedStudent.specialization : college);
 
@@ -2912,17 +3347,21 @@ function validateAndPreviewUploadedRows(rows, uploadType) {
     const gheyabCol = String(norm['غياب'] || '').toLowerCase().trim();
     const statusRaw = String(norm['النتيجه'] || norm['النتيجة'] || norm['موقفالتربيهالعسكريه'] || norm['موقفالتربيةالعسكرية'] || norm['الموقف'] || norm['حالةالنجاح'] || norm['status'] || '').toLowerCase().trim();
 
-    if (najahCol.includes('اجتاز') || najahCol === 'true' || najahCol === '1' || najahCol === 'نعم' || najahCol === 'ناجح') {
-      rowStatus = 'pass';
-      hasResult = true;
-    } else if (najahCol.includes('لم يجتز') || rasebCol === 'true' || gheyabCol === 'true' || rasebCol === '1' || gheyabCol === '1' || rasebCol === 'نعم' || gheyabCol === 'نعم') {
+    // القاعدة: أي حقل قدامه true/false معناه true = اجتاز و false = لم يجتز
+    // ولذلك يُفحص الفشل أولاً (لأن عبارة «غير حاصل» تحتوي على كلمة «حاصل»)
+    const isTrue = (v) => v === 'true' || v === '1' || v === 'نعم' || v === 'صح';
+    const isFalse = (v) => v === 'false' || v === '0' || v === 'لا' || v === 'خطأ';
+
+    if (isTrue(rasebCol) || isTrue(gheyabCol) || isFalse(najahCol) ||
+        najahCol.includes('لم يجتز') || najahCol.includes('راسب') ||
+        statusRaw.includes('غير حاصل') || statusRaw.includes('لم يجتز') || statusRaw.includes('راسب') ||
+        statusRaw.includes('غياب') || statusRaw.includes('باق') || statusRaw.includes('منقطع') || statusRaw.includes('fail')) {
       rowStatus = 'fail';
       hasResult = true;
-    } else if (statusRaw.includes('ناجح') || statusRaw.includes('حاصل') || statusRaw.includes('اجتاز') || statusRaw.includes('معفى') || statusRaw.includes('اعفاء') || statusRaw.includes('pass')) {
+    } else if (isTrue(najahCol) || najahCol.includes('اجتاز') || najahCol === 'ناجح' ||
+        statusRaw.includes('ناجح') || statusRaw.includes('حاصل') || statusRaw.includes('اجتاز') ||
+        statusRaw.includes('معفى') || statusRaw.includes('اعفاء') || statusRaw.includes('pass')) {
       rowStatus = 'pass';
-      hasResult = true;
-    } else if (statusRaw.includes('راسب') || statusRaw.includes('غير حاصل') || statusRaw.includes('لم يجتز') || statusRaw.includes('fail') || statusRaw.includes('غياب') || statusRaw.includes('باق')) {
-      rowStatus = 'fail';
       hasResult = true;
     } else if (grade) {
       const gLow = grade.toLowerCase();
@@ -2966,6 +3405,9 @@ function validateAndPreviewUploadedRows(rows, uploadType) {
       grade: grade || (matchedStudent ? matchedStudent.grade : ''),
       startDate: startDate || (matchedStudent ? matchedStudent.startDate : ''),
       endDate: endDate || (matchedStudent ? matchedStudent.endDate : ''),
+      enrollment,
+      enrollmentNote,
+      enrollmentGroup: enrollmentGroupOf(enrollment),
       isExisting: !!matchedStudent,
       matchedIndex,
       matchedStudentName: matchedStudent ? matchedStudent.name : ''
@@ -3088,11 +3530,7 @@ async function commitPendingUpload() {
       if (matchedIndex === -1 && row.code) {
         matchedIndex = AppState.students.findIndex(s => cleanStudentCode(s.code) === row.code);
       }
-      // 3. المطابقة بالاسم
-      if (matchedIndex === -1 && row.name && row.name.length >= 6) {
-        const normName = normalizeKey(row.name);
-        matchedIndex = AppState.students.findIndex(s => normalizeKey(s.name) === normName);
-      }
+      // المطابقة بالاسم أُلغيت نهائياً (المعرّف الأساسي: الرقم القومي ثم الكود)
 
       if (matchedIndex >= 0) {
         // تعديل بيانات ونتيجة الطالب الموجود مسبقاً دون حذف أي بيانات قديمة
@@ -3110,6 +3548,9 @@ async function commitPendingUpload() {
           phone: row.phone || prev.phone,
           status: row.hasResult ? row.status : prev.status,
           statusLabel: row.hasResult ? (row.status === 'pass' ? 'حاصل (اجتاز)' : 'غير حاصل (لم يجتز)') : (prev.statusLabel || (prev.status === 'pass' ? 'حاصل (اجتاز)' : 'لم يدخل')),
+          enrollment: row.enrollment || getEnrollment(prev),
+          enrollmentRaw: row.enrollmentNote || prev.enrollmentRaw || '',
+          enrollmentGroup: row.enrollmentGroup || getEnrollmentGroup(prev),
           course: (row.hasResult && row.course) ? row.course : prev.course,
           grade: (row.hasResult && row.grade) ? row.grade : (row.hasResult && row.status === 'pass' ? `اجتياز (${row.course || 'الدورة'})` : prev.grade),
           startDate: (row.hasResult && row.startDate) ? row.startDate : (prev.startDate || ''),
@@ -3130,6 +3571,9 @@ async function commitPendingUpload() {
           phone: row.phone || '',
           status: row.hasResult ? row.status : (row.status || 'not_attended'),
           statusLabel: row.hasResult ? (row.status === 'pass' ? 'حاصل (اجتاز)' : 'غير حاصل (لم يجتز)') : 'لم يدخل بعد',
+          enrollment: row.enrollment || 'مقيد',
+          enrollmentRaw: row.enrollmentNote || (row.enrollment || 'مقيد'),
+          enrollmentGroup: row.enrollmentGroup || enrollmentGroupOf(row.enrollment),
           course: row.course || '',
           grade: row.grade || (row.status === 'pass' ? `اجتياز (${row.course || 'الدورة'})` : (row.status === 'fail' ? 'راسب' : '')),
           startDate: row.startDate || '',
@@ -3197,6 +3641,8 @@ function openEditStudentModal(identifier) {
   document.getElementById('formStudentAcademicYear').value = s.academicYear || '2024/2025';
   document.getElementById('formStudentPhone').value = s.phone || '';
   document.getElementById('formStudentStatus').value = s.status || 'not_attended';
+  const enrEl = document.getElementById('formStudentEnrollment');
+  if (enrEl) enrEl.value = getEnrollment(s);
   document.getElementById('formStudentCourse').value = s.course || '';
   document.getElementById('formStudentGrade').value = s.grade || '';
 
@@ -3221,6 +3667,7 @@ function handleSaveStudentForm(e) {
   const academicYear = document.getElementById('formStudentAcademicYear').value.trim() || '2024/2025';
   const phone = document.getElementById('formStudentPhone').value.trim();
   const status = document.getElementById('formStudentStatus').value; // 'pass', 'fail', 'not_attended'
+  const enrollment = document.getElementById('formStudentEnrollment')?.value || 'مقيد';
   let course = document.getElementById('formStudentCourse').value.trim();
   let grade = document.getElementById('formStudentGrade').value.trim();
 
@@ -3286,7 +3733,10 @@ function handleSaveStudentForm(e) {
         phone,
         status,
         statusLabel,
-        grade
+        grade,
+        enrollment,
+        enrollmentRaw: enrollment,
+        enrollmentGroup: enrollmentGroupOf(enrollment)
       };
 
       AppState.students[idx] = updatedStudent;
@@ -3326,6 +3776,9 @@ function handleSaveStudentForm(e) {
       status,
       statusLabel,
       grade,
+      enrollment,
+      enrollmentRaw: enrollment,
+      enrollmentGroup: enrollmentGroupOf(enrollment),
       startDate: '',
       endDate: ''
     };
@@ -3716,6 +4169,94 @@ function openCardModal(cardType, customTitle = '', customSubtitle = '') {
       defaultSubtitle = `بيان بالطلاب المستهدفين للتسجيل في الدورات القادمة بـ ${customTitle}`;
       break;
 
+    case 'enroll_value': {
+      const val = customTitle;
+      const st = customSubtitle;
+      list = AppState.students.filter(s => getEnrollment(s) === val && (!st || s.status === st));
+      const stLabel = st === 'pass' ? ' - الحاصلون (اجتازوا)' : st === 'fail' ? ' - غير الحاصلين (لم يجتزوا)' : st === 'not_attended' ? ' - الذين لم يدخلوا أي دورة' : '';
+      defaultTitle = `كشف حالة القيد: ${val}${stLabel}`;
+      defaultSubtitle = `عدد الطلاب في هذا الكشف: ${list.length.toLocaleString('ar-EG')}`;
+      break;
+    }
+
+    case 'enrolled':
+      list = AppState.students.filter(s => getEnrollmentGroup(s) === 'غير منقطع');
+      defaultTitle = 'كشف الطلاب غير المنقطعين (حالة القيد: غير منقطع)';
+      defaultSubtitle = 'بيان بجميع الطلاب والطالبات الذين حالتهم غير منقطع';
+      break;
+
+    case 'discontinued':
+      list = AppState.students.filter(s => getEnrollmentGroup(s) === 'منقطع');
+      defaultTitle = 'كشف الطلاب المنقطعين عن الدراسة (حالة القيد: منقطع)';
+      defaultSubtitle = 'بيان بجميع الطلاب والطالبات المنقطعين عن الدراسة';
+      break;
+
+    case 'enr_enrolled_pass':
+      list = AppState.students.filter(s => getEnrollmentGroup(s) === 'غير منقطع' && s.status === 'pass');
+      defaultTitle = 'كشف غير المنقطعين - الحاصلين (اجتازوا الدورة)';
+      defaultSubtitle = 'بيان بالطلاب: غير المنقطعين / الحاصلين (اجتازوا الدورة)';
+      break;
+
+    case 'enr_enrolled_fail':
+      list = AppState.students.filter(s => getEnrollmentGroup(s) === 'غير منقطع' && s.status === 'fail');
+      defaultTitle = 'كشف غير المنقطعين - غير الحاصلين (لم يجتزوا)';
+      defaultSubtitle = 'بيان بالطلاب: غير المنقطعين / غير الحاصلين (لم يجتزوا)';
+      break;
+
+    case 'enr_enrolled_not_attended':
+      list = AppState.students.filter(s => getEnrollmentGroup(s) === 'غير منقطع' && s.status === 'not_attended');
+      defaultTitle = 'كشف غير المنقطعين - الذين لم يدخلوا أي دورة';
+      defaultSubtitle = 'بيان بالطلاب: غير المنقطعين / الذين لم يدخلوا أي دورة';
+      break;
+
+    case 'enr_discontinued_pass':
+      list = AppState.students.filter(s => getEnrollmentGroup(s) === 'منقطع' && s.status === 'pass');
+      defaultTitle = 'كشف المنقطعين - الحاصلين (اجتازوا الدورة)';
+      defaultSubtitle = 'بيان بالطلاب: المنقطعين / الحاصلين (اجتازوا الدورة)';
+      break;
+
+    case 'enr_discontinued_fail':
+      list = AppState.students.filter(s => getEnrollmentGroup(s) === 'منقطع' && s.status === 'fail');
+      defaultTitle = 'كشف المنقطعين - غير الحاصلين (لم يجتزوا)';
+      defaultSubtitle = 'بيان بالطلاب: المنقطعين / غير الحاصلين (لم يجتزوا)';
+      break;
+
+    case 'enr_discontinued_not_attended':
+      list = AppState.students.filter(s => getEnrollmentGroup(s) === 'منقطع' && s.status === 'not_attended');
+      defaultTitle = 'كشف المنقطعين - الذين لم يدخلوا أي دورة';
+      defaultSubtitle = 'بيان بالطلاب: المنقطعين / الذين لم يدخلوا أي دورة';
+      break;
+
+    case 'enr_all_pass':
+      list = AppState.students.filter(s => s.status === 'pass');
+      defaultTitle = 'كشف كل الطلاب - الحاصلين (اجتازوا الدورة)';
+      defaultSubtitle = 'بيان بالطلاب: كل الطلاب / الحاصلين (اجتازوا الدورة)';
+      break;
+
+    case 'enr_all_fail':
+      list = AppState.students.filter(s => s.status === 'fail');
+      defaultTitle = 'كشف كل الطلاب - غير الحاصلين (لم يجتزوا)';
+      defaultSubtitle = 'بيان بالطلاب: كل الطلاب / غير الحاصلين (لم يجتزوا)';
+      break;
+
+    case 'enr_all_not_attended':
+      list = AppState.students.filter(s => s.status === 'not_attended');
+      defaultTitle = 'كشف كل الطلاب - الذين لم يدخلوا أي دورة';
+      defaultSubtitle = 'بيان بالطلاب: كل الطلاب / الذين لم يدخلوا أي دورة';
+      break;
+
+    case 'college_enrolled':
+      list = AppState.students.filter(s => (s.college === customTitle || normalizeCollegeName(s.college) === normalizeCollegeName(customTitle)) && getEnrollmentGroup(s) === 'غير منقطع');
+      defaultTitle = `كشف غير المنقطعين - ${customTitle}`;
+      defaultSubtitle = `بيان بالطلاب غير المنقطعين في ${customTitle}`;
+      break;
+
+    case 'college_discontinued':
+      list = AppState.students.filter(s => (s.college === customTitle || normalizeCollegeName(s.college) === normalizeCollegeName(customTitle)) && getEnrollmentGroup(s) === 'منقطع');
+      defaultTitle = `كشف المنقطعين - ${customTitle}`;
+      defaultSubtitle = `بيان بالطلاب المنقطعين في ${customTitle}`;
+      break;
+
     default:
       list = [...AppState.students];
       defaultTitle = 'كشف تفصيلي بالطلاب';
@@ -3734,28 +4275,78 @@ function openCardModal(cardType, customTitle = '', customSubtitle = '') {
   const searchInput = document.getElementById('cardModalSearchInput');
   if (searchInput) searchInput.value = '';
 
+  buildCardModalFilters();
+
   filterAndRenderCardModalTable('');
 
   openModal('cardDetailModal');
 }
 
+// بناء شريط الفلاتر الداخلية للكشف المنبثق (حسب الحقول المتاحة داخل الكشف نفسه)
+function buildCardModalFilters() {
+  const box = document.getElementById('cardModalFilters');
+  if (!box) return;
+  const list = currentCardModalStudents || [];
+  const uniq = (arr) => [...new Set(arr.filter(v => v !== undefined && v !== null && String(v).trim() !== ''))].sort((a, b) => String(a).localeCompare(String(b), 'ar'));
+  const colleges = uniq(list.map(s => s.college));
+  const years = ['السنة الاولى', 'السنة الثانية', 'السنة الثالثة', 'السنة الرابعة', 'السنة الخامسة', 'السنة السادسة'].filter(y => list.some(s => s.year === y));
+  const courses = uniq(list.map(s => (s.course || '').trim()));
+  const opt = (v, t) => `<option value="${escapeHtml(v)}">${escapeHtml(t)}</option>`;
+  const wrap = (field, label, optionsHtml) => `
+    <div>
+      <label style="display:block; font-size:0.72rem; font-weight:800; color:var(--text-muted); margin-bottom:4px;">${label}</label>
+      <select class="select-filter" data-field="${field}" style="width:100%; padding:6px 8px; font-size:0.82rem; font-weight:700;">
+        ${optionsHtml}
+      </select>
+    </div>`;
+  box.innerHTML =
+    wrap('college', 'الكلية', opt('', 'جميع الكليات') + colleges.map(c => opt(c, c)).join('')) +
+    wrap('year', 'الفرقة', opt('', 'جميع الفرق') + years.map(y => opt(y, y)).join('')) +
+    wrap('gender', 'النوع', opt('', 'الكل') + opt('male', 'ذكور') + opt('female', 'إناث')) +
+    wrap('status', 'موقف الدورة', opt('', 'كل المواقف') + opt('pass', 'حاصل (اجتاز)') + opt('fail', 'غير حاصل (لم يجتز)') + opt('not_attended', 'لم يدخل بعد')) +
+    wrap('enrollment', 'حالة القيد', opt('', 'كل الحالات') + getEnrollmentOptions().map(v => opt(v, v)).join('')) +
+    wrap('course', 'الدورة', opt('', 'جميع الدورات') + courses.map(c => opt(c, formatCourseDisplayName(c))).join(''));
+  box.querySelectorAll('select').forEach(el => {
+    el.addEventListener('change', () => {
+      filterAndRenderCardModalTable(document.getElementById('cardModalSearchInput')?.value || '');
+    });
+  });
+}
+
+function cardModalFilterValue(field) {
+  const el = document.querySelector(`#cardModalFilters select[data-field="${field}"]`);
+  return el ? el.value : '';
+}
+
 function filterAndRenderCardModalTable(query = '') {
   const q = (query || '').trim().toLowerCase();
-  if (!q) {
-    currentCardModalFilteredStudents = currentCardModalStudents;
-  } else {
-    currentCardModalFilteredStudents = currentCardModalStudents.filter(s => {
-      return (
-        (s.name && s.name.toLowerCase().includes(q)) ||
-        (s.nationalId && s.nationalId.includes(q)) ||
-        (s.code && s.code.toLowerCase().includes(q)) ||
-        (s.college && s.college.toLowerCase().includes(q)) ||
-        (s.specialization && s.specialization.toLowerCase().includes(q)) ||
-        (s.year && s.year.toLowerCase().includes(q)) ||
-        (s.course && s.course.toLowerCase().includes(q))
-      );
-    });
-  }
+  const fCollege = cardModalFilterValue('college');
+  const fYear = cardModalFilterValue('year');
+  const fGender = cardModalFilterValue('gender');
+  const fStatus = cardModalFilterValue('status');
+  const fEnroll = cardModalFilterValue('enrollment');
+  const fCourse = cardModalFilterValue('course');
+
+  currentCardModalFilteredStudents = (currentCardModalStudents || []).filter(s => {
+    if (fCollege && s.college !== fCollege) return false;
+    if (fYear && s.year !== fYear) return false;
+    if (fGender && s.gender !== fGender) return false;
+    if (fStatus && s.status !== fStatus) return false;
+    if (fEnroll && getEnrollment(s) !== fEnroll) return false;
+    if (fCourse && (s.course || '').trim() !== fCourse) return false;
+    if (!q) return true;
+    return (
+      (s.name && s.name.toLowerCase().includes(q)) ||
+      (s.nationalId && s.nationalId.includes(q)) ||
+      (s.code && s.code.toLowerCase().includes(q)) ||
+      (s.college && s.college.toLowerCase().includes(q)) ||
+      (s.specialization && s.specialization.toLowerCase().includes(q)) ||
+      (s.year && s.year.toLowerCase().includes(q)) ||
+      (s.course && s.course.toLowerCase().includes(q)) ||
+      getEnrollment(s).includes(q) ||
+      String(s.phone || '').includes(q)
+    );
+  });
 
   const countBadge = document.getElementById('cardModalCountBadge');
   if (countBadge) {
@@ -3772,7 +4363,7 @@ function filterAndRenderCardModalTable(query = '') {
   if (currentCardModalFilteredStudents.length === 0) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="10" style="text-align: center; padding: 32px 16px; color: var(--text-muted);">
+        <td colspan="11" style="text-align: center; padding: 32px 16px; color: var(--text-muted);">
           <i class="fas fa-search" style="font-size: 1.8rem; margin-bottom: 8px; display: block; opacity: 0.4;"></i>
           لا توجد بيانات مطابقة لمعايير البحث داخل هذا الكشف
         </td>
@@ -3809,6 +4400,7 @@ function filterAndRenderCardModalTable(query = '') {
         <td style="text-align: right;">${escapeHtml(s.college || '-')}</td>
         <td style="text-align: right;"><span style="color: var(--gold-light); font-weight: 700;">${escapeHtml(s.specialization || s.college || '-')}</span></td>
         <td>${escapeHtml(s.year || '-')}</td>
+        <td>${enrollmentBadgeHtml(s)}</td>
         <td>${statusBadge}</td>
         <td><span style="font-size: 0.82rem; font-weight: 600;">${escapeHtml(courseInfo.display)}</span></td>
       </tr>
@@ -3818,7 +4410,7 @@ function filterAndRenderCardModalTable(query = '') {
   if (currentCardModalFilteredStudents.length > displayLimit) {
     tbody.innerHTML += `
       <tr style="background: rgba(245, 158, 11, 0.1);">
-        <td colspan="10" style="text-align: center; padding: 10px; font-weight: 700; color: var(--gold);">
+        <td colspan="11" style="text-align: center; padding: 10px; font-weight: 700; color: var(--gold);">
           <i class="fas fa-info-circle"></i> يتم عرض أول ${displayLimit.toLocaleString('ar-EG')} طالب في الجدول لتسريع التصفح. للتصدير بالكامل، استخدم زر «تصدير Excel».
         </td>
       </tr>
@@ -3846,6 +4438,8 @@ function exportCardModalToExcel() {
     "الكلية": s.college || "",
     "التخصص / الشعبة": s.specialization || s.college || "",
     "الفرقة الدراسية": s.year || "",
+    "حالة القيد": getEnrollment(s),
+    "بيان حالة القيد": enrollmentNoteText(s),
     "العام الدراسي": s.academicYear || "",
     "موقف الدورة": s.status === 'pass' ? 'حاصل (اجتاز الدورة)' : s.status === 'fail' ? 'غير حاصل (لم يجتز)' : 'لم يدخل أي دورة بعد',
     "الدورة / التقدير": getCleanCourseAndGrade(s).plainText
@@ -3883,6 +4477,7 @@ function printCardModalList() {
       <td style="text-align: right;">${escapeHtml(s.college || '-')}</td>
       <td style="text-align: right;">${escapeHtml(s.specialization || s.college || '-')}</td>
       <td style="text-align: center;">${escapeHtml(s.year || '-')}</td>
+      <td style="text-align: center;">${escapeHtml(getEnrollment(s))}</td>
       <td style="text-align: center; font-weight: 700;">${s.status === 'pass' ? 'حاصل' : s.status === 'fail' ? 'غير حاصل' : 'لم يدخل بعد'}</td>
       <td style="text-align: center;">${escapeHtml(getCleanCourseAndGrade(s).display)}</td>
     </tr>
@@ -3908,6 +4503,7 @@ function printCardModalList() {
           <th style="text-align: right;">الكلية</th>
           <th style="text-align: right;">التخصص / الشعبة</th>
           <th style="width: 55px; text-align: center;">الفرقة</th>
+          <th style="width: 75px; text-align: center;">حالة القيد</th>
           <th style="width: 80px; text-align: center;">الموقف</th>
           <th style="width: 100px; text-align: center;">الدورة / التقدير</th>
         </tr>
@@ -3937,6 +4533,10 @@ function refreshCurrentCardModal() {
 }
 
 function refreshAllViews() {
+  if (window.__perf && window.__perf.firstNumbers === null) {
+    window.__perf.firstNumbers = Math.round(performance.now());
+  }
+  populateEnrollmentFilters();
   populateSpecializationFilter();
   populateCourseFilter();
   renderDashboardStats();
@@ -4029,7 +4629,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  ['filterCollege', 'filterSpecialization', 'filterCourse', 'filterYear', 'filterGender', 'filterStatus', 'filterAcademicYear'].forEach(id => {
+  ['filterCollege', 'filterSpecialization', 'filterCourse', 'filterYear', 'filterGender', 'filterStatus', 'filterEnrollment', 'filterAcademicYear'].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
       el.addEventListener('change', (e) => {
@@ -4079,7 +4679,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // 8. اختيار نوع وتصفية التقرير (فلاتر مركز التقارير والإحصائيات المتعددة)
-  ['reportTypeSelector', 'reportCollegeFilter', 'reportYearFilter', 'reportGenderFilter', 'reportStatusFilter', 'reportCourseFilter'].forEach(id => {
+  ['reportTypeSelector', 'reportCollegeFilter', 'reportYearFilter', 'reportGenderFilter', 'reportStatusFilter', 'reportCourseFilter', 'reportEnrollmentFilter', 'reportMatrixDimension'].forEach(id => {
     document.getElementById(id)?.addEventListener('change', renderSelectedReport);
   });
   document.getElementById('btnResetReportFilters')?.addEventListener('click', resetReportFilters);
