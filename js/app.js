@@ -180,6 +180,162 @@ const ACADEMIC_YEARS_LEVELS = [
   'السنة السادسة'
 ];
 
+
+// ============================================================================
+// إعدادات العرض: ترتيب الكشوف + إظهار/إخفاء الفرق الدراسية
+// ============================================================================
+const YEAR_LABELS = {
+  'السنة الاولى': 'السنة الأولى',
+  'السنة الثانية': 'السنة الثانية',
+  'السنة الثالثة': 'السنة الثالثة',
+  'السنة الرابعة': 'السنة الرابعة',
+  'السنة الخامسة': 'السنة الخامسة',
+  'السنة السادسة': 'السنة السادسة'
+};
+
+const AR_NAME_COLLATOR = (typeof Intl !== 'undefined' && Intl.Collator)
+  ? new Intl.Collator('ar-EG', { sensitivity: 'base', numeric: false })
+  : null;
+
+function isYearHidden(year) {
+  return (AppState.hiddenYears || []).indexOf(year) !== -1;
+}
+
+function getVisibleYearLevels() {
+  return ACADEMIC_YEARS_LEVELS.filter(y => !isYearHidden(y));
+}
+
+function compareStudentCode(a, b) {
+  const ca = String(a.code || '').trim();
+  const cb = String(b.code || '').trim();
+  if (ca.length && cb.length) {
+    const na = Number(ca), nb = Number(cb);
+    if (!isNaN(na) && !isNaN(nb) && na !== nb) return na - nb;
+    return ca.localeCompare(cb, 'ar', { numeric: true });
+  }
+  if (ca.length) return -1;
+  if (cb.length) return 1;
+  return 0;
+}
+
+function compareStudentName(a, b) {
+  const na = String(a.name || '').trim();
+  const nb = String(b.name || '').trim();
+  if (AR_NAME_COLLATOR) return AR_NAME_COLLATOR.compare(na, nb);
+  return na.localeCompare(nb, 'ar');
+}
+
+function sortStudents(list) {
+  const arr = (list || []).slice();
+  if (AppState.sortMode === 'name') {
+    arr.sort((a, b) => compareStudentName(a, b) || compareStudentCode(a, b));
+  } else {
+    arr.sort((a, b) => compareStudentCode(a, b) || compareStudentName(a, b));
+  }
+  return arr;
+}
+
+// إعادة بناء قائمة الطلاب الظاهرين بالترتيب المطلوب
+function applyYearVisibility() {
+  const full = Array.isArray(AppState.allStudents) ? AppState.allStudents : [];
+  AppState.students = sortStudents(full.filter(st => !isYearHidden(st.year)));
+  syncYearFilterOptions();
+}
+
+// تعيين بيانات الطلاب الكاملة ثم اشتقاق الظاهر منها
+function setStudentsData(list) {
+  AppState.allStudents = Array.isArray(list) ? list : [];
+  applyYearVisibility();
+}
+
+// تحديث قوائم الفرق في الفلاتر على أساس الفرق الظاهرة
+function syncYearFilterOptions() {
+  const levels = getVisibleYearLevels();
+  const build = (id, headText) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const cur = el.value;
+    el.innerHTML = `<option value="">${headText}</option>` + levels.map(y => `<option value="${escapeHtml(y)}">${escapeHtml(YEAR_LABELS[y] || y)}</option>`).join('');
+    el.value = levels.indexOf(cur) !== -1 ? cur : '';
+  };
+  build('filterYear', 'جميع الفرق');
+  build('reportYearFilter', 'جميع الفرق الدراسية');
+}
+
+function syncDisplayControls() {
+  document.querySelectorAll('.sort-mode-select').forEach(el => { el.value = AppState.sortMode; });
+  document.querySelectorAll('[data-year-toggle]').forEach(el => {
+    el.checked = !isYearHidden(el.getAttribute('data-year-toggle'));
+  });
+}
+
+function loadDisplaySettings() {
+  try {
+    AppState.sortMode = localStorage.getItem('militaryEdu_sortMode') === 'name' ? 'name' : 'code';
+    const raw = localStorage.getItem('militaryEdu_hiddenYears');
+    const arr = raw ? JSON.parse(raw) : [];
+    AppState.hiddenYears = Array.isArray(arr) ? arr.filter(y => ACADEMIC_YEARS_LEVELS.indexOf(y) !== -1) : [];
+  } catch (e) {
+    AppState.sortMode = 'code';
+    AppState.hiddenYears = [];
+  }
+}
+
+async function saveDisplaySettings() {
+  try {
+    localStorage.setItem('militaryEdu_sortMode', AppState.sortMode);
+    localStorage.setItem('militaryEdu_hiddenYears', JSON.stringify(AppState.hiddenYears || []));
+  } catch (e) {}
+  try {
+    if (AppState.isOnline) {
+      await fetch(`${DB_BASE_URL}/settings.json`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hiddenYears: AppState.hiddenYears || [], sortMode: AppState.sortMode })
+      });
+    }
+  } catch (e) {}
+}
+
+async function loadCloudSettings() {
+  try {
+    const res = await fetch(`${DB_BASE_URL}/settings.json`, { cache: 'no-cache' });
+    if (!res.ok) return;
+    const d = await res.json();
+    if (!d) return;
+    let changed = false;
+    if (Array.isArray(d.hiddenYears)) {
+      const clean = d.hiddenYears.filter(y => ACADEMIC_YEARS_LEVELS.indexOf(y) !== -1);
+      if (JSON.stringify(clean) !== JSON.stringify(AppState.hiddenYears || [])) { AppState.hiddenYears = clean; changed = true; }
+    }
+    if ((d.sortMode === 'name' || d.sortMode === 'code') && d.sortMode !== AppState.sortMode) { AppState.sortMode = d.sortMode; changed = true; }
+    if (changed) { applyYearVisibility(); syncDisplayControls(); refreshAllViews(); }
+  } catch (e) {}
+}
+
+function setSortMode(mode) {
+  AppState.sortMode = mode === 'name' ? 'name' : 'code';
+  applyYearVisibility();
+  syncDisplayControls();
+  saveDisplaySettings();
+  refreshAllViews();
+  showToast(AppState.sortMode === 'name' ? 'الترتيب بقى بالاسم (أبجدي عربي)' : 'الترتيب بقى بالكود (تصاعدي)', 'info');
+}
+
+function setYearHidden(year, hidden) {
+  const set = new Set(AppState.hiddenYears || []);
+  if (hidden) set.add(year); else set.delete(year);
+  AppState.hiddenYears = Array.from(set);
+  applyYearVisibility();
+  syncDisplayControls();
+  saveDisplaySettings();
+  refreshAllViews();
+  showToast(hidden ? `تم إخفاء ${YEAR_LABELS[year] || year} من العرض` : `تم إظهار ${YEAR_LABELS[year] || year} في العرض`, hidden ? 'warning' : 'success');
+}
+
+window.setSortMode = setSortMode;
+window.setYearHidden = setYearHidden;
+
 // أكواد محافظات الرقم القومي المصري
 const EGYPT_GOVERNORATES = {
   '01': 'القاهرة', '02': 'الإسكندرية', '03': 'بورسعيد', '04': 'السويس',
@@ -195,7 +351,10 @@ const EGYPT_GOVERNORATES = {
 const AppState = {
   currentUser: null, // { role: 'admin'|'staff', name: '...' }
   isOnline: false,
-  students: [],
+  students: [],       // الطلاب الظاهرين (بعد إخفاء الفرق)
+  allStudents: [],    // كل الطلاب بدون أي إخفاء
+  hiddenYears: [],    // الفرق المخفية من العرض
+  sortMode: 'code',   // ترتيب الكشوف: code | name
   staffUsers: [],
   auditLogs: [],
   
@@ -339,7 +498,7 @@ async function forceReloadCleanMasterData(showConfirm = true) {
   }
   
   if (typeof INITIAL_SAMPLE_STUDENTS !== 'undefined') {
-    AppState.students = [...INITIAL_SAMPLE_STUDENTS];
+    setStudentsData([...INITIAL_SAMPLE_STUDENTS]);
     localStorage.setItem('militaryEdu_data_version', CURRENT_DATA_VERSION);
     saveLocalState();
     await syncAllToFirebase();
@@ -399,7 +558,7 @@ let __studentsCacheTimer = null;
 function scheduleStudentsCacheWrite() {
   clearTimeout(__studentsCacheTimer);
   __studentsCacheTimer = setTimeout(() => {
-    idbSet('students', AppState.students);
+    idbSet('students', AppState.allStudents || []);
     idbSet('studentsVersion', CURRENT_DATA_VERSION);
   }, 1500);
 }
@@ -419,11 +578,12 @@ async function initDataSync() {
 
   // 1) رسم فوري من البيانات المدمجة في الملف (بدون أي انتظار)
   if (!AppState.students || !AppState.students.length) {
-    if (typeof INITIAL_SAMPLE_STUDENTS !== 'undefined') AppState.students = INITIAL_SAMPLE_STUDENTS.slice();
+    if (typeof INITIAL_SAMPLE_STUDENTS !== 'undefined') setStudentsData(INITIAL_SAMPLE_STUDENTS.slice());
   }
   ensureDefaultStaffUsers();
   refreshAllViews();
   updateConnectionBadge(true, 'جارٍ التحديث من السحابة...');
+  loadCloudSettings();
 
   // 1ب) كاش IndexedDB (أحدث من المدمج) ثم إعادة رسم سريعة
   let paintedFromCache = false;
@@ -432,7 +592,7 @@ async function initDataSync() {
     if (savedVersion === CURRENT_DATA_VERSION) {
       const cached = await idbGet('students');
       if (Array.isArray(cached) && cached.length) {
-        AppState.students = cached;
+        setStudentsData(cached);
         paintedFromCache = true;
         refreshAllViews();
         updateConnectionBadge(true, 'نسخة محفوظة على الجهاز — جارٍ التحديث من السحابة...');
@@ -449,10 +609,10 @@ async function initDataSync() {
     if (!response.ok) throw new Error('HTTP Status ' + response.status);
     const data = await response.json();
     if (data && data.students) {
-      AppState.students = Object.values(data.students);
+      setStudentsData(Object.values(data.students));
       if (data.users) AppState.staffUsers = Object.values(data.users);
       if (data.auditLogs) AppState.auditLogs = Object.values(data.auditLogs);
-      idbSet('students', AppState.students);
+      idbSet('students', AppState.allStudents || []);
       idbSet('studentsVersion', CURRENT_DATA_VERSION);
       try {
         localStorage.setItem('militaryEdu_users', JSON.stringify(AppState.staffUsers || []));
@@ -461,7 +621,7 @@ async function initDataSync() {
       updateConnectionBadge(true, 'متصل بالقاعدة السحابية Firebase');
     } else {
       if (AppState.students.length === 0 && typeof INITIAL_SAMPLE_STUDENTS !== 'undefined') {
-        AppState.students = INITIAL_SAMPLE_STUDENTS.slice();
+        setStudentsData(INITIAL_SAMPLE_STUDENTS.slice());
         await syncAllToFirebase();
       }
       updateConnectionBadge(true, 'متصل بالقاعدة السحابية (جاهزة)');
@@ -472,7 +632,7 @@ async function initDataSync() {
     console.warn('Firebase sync warning:', err);
     updateConnectionBadge(false, 'وضع محلي (يعمل من النسخة المحفوظة على الجهاز)');
     if ((!AppState.students || AppState.students.length === 0) && typeof INITIAL_SAMPLE_STUDENTS !== 'undefined') {
-      AppState.students = INITIAL_SAMPLE_STUDENTS.slice();
+      setStudentsData(INITIAL_SAMPLE_STUDENTS.slice());
       refreshAllViews();
     }
   }
@@ -501,7 +661,7 @@ function updateConnectionBadge(isOnline, text) {
 function loadLocalState() {
   try {
     const rawStudents = localStorage.getItem('militaryEdu_students');
-    if (rawStudents) AppState.students = JSON.parse(rawStudents);
+    if (rawStudents) setStudentsData(JSON.parse(rawStudents));
 
     const rawUsers = localStorage.getItem('militaryEdu_users');
     if (rawUsers) AppState.staffUsers = JSON.parse(rawUsers);
@@ -529,7 +689,7 @@ async function syncAllToFirebase() {
   try {
     // تحويل مصفوفة الطلاب إلى قاموس بمعرف الكود أو الرقم القومي
     const studentMap = {};
-    AppState.students.forEach(s => {
+    (AppState.allStudents || []).forEach(s => {
       const key = s.nationalId || s.code || `st_${Date.now()}`;
       studentMap[key] = s;
     });
@@ -1574,7 +1734,7 @@ function changePage(pageNum) {
 // بطاقة الطالب وشهادة إتمام التربية العسكرية (Student Dossier & Certificate)
 // ============================================================================
 function openStudentDossier(identifier) {
-  const student = AppState.students.find(s => s.nationalId === identifier || s.code === identifier);
+  const student = (AppState.allStudents || AppState.students).find(s => s.nationalId === identifier || s.code === identifier);
   if (!student) {
     showToast('لم يتم العثور على بيانات الطالب المحدد', 'error');
     return;
@@ -1923,7 +2083,7 @@ function buildMatrixRows(list, dim) {
     const colleges = [...new Set(list.map(s => s.college).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ar'));
     colleges.forEach(c => rows.push(rowOf(c, list.filter(s => s.college === c))));
   } else if (dim === 'year') {
-    ACADEMIC_YEARS_LEVELS.forEach(y => {
+    getVisibleYearLevels().forEach(y => {
       const items = list.filter(s => s.year === y || normalizeYearName(s.year) === normalizeYearName(y));
       if (items.length) rows.push(rowOf(y, items));
     });
@@ -2089,7 +2249,7 @@ function renderOfficialStatisticalReport(container) {
   updateReportFilterNotice(filteredStudents.length);
   const filterDesc = getActiveFiltersDescription();
   const selectedYear = document.getElementById('reportYearFilter')?.value || '';
-  const yearsToProcess = selectedYear ? [selectedYear] : ACADEMIC_YEARS_LEVELS;
+  const yearsToProcess = selectedYear ? [selectedYear] : getVisibleYearLevels();
 
   // حساب الأعداد لكل سنة دراسية
   const rowsData = yearsToProcess.map(lvl => {
@@ -2264,61 +2424,81 @@ function renderOfficialStatisticalReport(container) {
 
   container.innerHTML = tableHtml;
 
-  // تجهيز حاوية الطباعة لنفس التقرير عند طلب الطباعة (أبيض وأسود رسمي A4)
-  setupPrintView(`
-    <div class="clean-print-header">
-      <div class="clean-print-univ">جامعة اللوتس بالمنيا</div>
-      <div class="clean-print-title">الاحصائية العددية للطلاب الذكور و الإناث مقسمة على السنوات الدراسية</div>
-      ${filterDesc ? `<div style="font-size: 9pt; color: #333; margin-top: 3px;">نطاق التصفية المطبق: ${escapeHtml(filterDesc)}</div>` : ''}
-    </div>
+  // ===== طباعة رسمية مطابقة لنموذج خطاب الجامعة (A4 طولي، أبيض وأسود) =====
+  const offNum = (v) => (v && v > 0) ? Number(v).toLocaleString('en-US') : '-';
+  const yearRowHtml = rowsData.map((row, i) => `
+            <tr>
+              ${i === 0 ? `<td class="off-m" rowspan="${rowsData.length}">1</td>
+              <td class="off-univ" rowspan="${rowsData.length}">جامعة<br>اللوتس</td>` : ''}
+              <td class="off-year">${escapeHtml(row.level)}</td>
+              <td>${offNum(row.malePass)}</td>
+              <td>${offNum(row.maleNotPass)}</td>
+              <td>${offNum(row.maleTotal)}</td>
+              <td>${offNum(row.femalePass)}</td>
+              <td>${offNum(row.femaleNotPass)}</td>
+              <td>${offNum(row.femaleTotal)}</td>
+            </tr>`).join('');
 
-    <table class="official-print-table">
-      <thead>
-        <tr>
-          <th rowspan="2" style="width: 30px;">م</th>
-          <th rowspan="2">اسم الجامعة</th>
-          <th rowspan="2">السنة الدراسية</th>
-          <th colspan="3">عدد الطلبة الذكور</th>
-          <th colspan="3">موقف الطالبات الإناث</th>
-          <th rowspan="2">الإجمــــــــالي</th>
-        </tr>
-        <tr>
-          <th>حاصل</th>
-          <th>غير حاصل</th>
-          <th>إجمالي</th>
-          <th>حاصل</th>
-          <th>غير حاصل</th>
-          <th>إجمالي</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsData.map((row, idx) => `
+  setupPrintView(`
+    <div class="off-letter">
+      <div class="off-head">
+        <div class="off-head-side off-head-en">Lotus<br>university</div>
+        <div class="off-head-logo"><img src="${(typeof PRINT_ASSETS !== 'undefined' ? PRINT_ASSETS.logo : '')}" alt="LUM"></div>
+        <div class="off-head-side off-head-ar">جــامــــعــة<br>اللــــــوتـس</div>
+      </div>
+
+      <div class="off-vision"><span class="off-lbl">رؤية الجامعة:</span> أن تكون جامعة اللوتس صرحاً أكاديمياً متميزاً ومركزاً ناهضاً للبحوث العلمية التطبيقية لتأصيل المعرفة في المجتمع.</div>
+      <div class="off-office">مكتب رئيس الجامعة</div>
+      <div class="off-rule"></div>
+
+      <h1 class="off-title">الاحصائية العددية للطلاب الذكور و الإناث مقسمة على السنوات الدراسية</h1>
+
+      <table class="off-table">
+        <thead>
           <tr>
-            <td>${idx + 1}</td>
-            <td>${idx === 0 ? 'جامعة اللوتس' : ''}</td>
-            <td>${row.level}</td>
-            <td>${row.grandTotal > 0 ? row.malePass : '-'}</td>
-            <td>${row.grandTotal > 0 ? `${row.maleNotPass} <span class="sub-detail">(${row.maleFailOnly} باقٍ / ${row.maleNotAtt} لم يدخل)</span>` : '-'}</td>
-            <td>${row.grandTotal > 0 ? row.maleTotal : '-'}</td>
-            <td>${row.grandTotal > 0 ? row.femalePass : '-'}</td>
-            <td>${row.grandTotal > 0 ? `${row.femaleNotPass} <span class="sub-detail">(${row.femaleFailOnly} باقية / ${row.femaleNotAtt} لم تدخل)</span>` : '-'}</td>
-            <td>${row.femaleTotal > 0 ? row.femaleTotal : '-'}</td>
-            <td><strong>${row.grandTotal > 0 ? row.grandTotal : '-'}</strong></td>
+            <th rowspan="2" class="off-m">م</th>
+            <th rowspan="2" class="off-univ">اسم الجامعة</th>
+            <th rowspan="2" class="off-year">السنة الدراسية</th>
+            <th colspan="3">عدد الطلبة الذكور</th>
+            <th colspan="3">موقف الطالبات الإناث</th>
           </tr>
-        `).join('')}
-        <tr class="total-row">
-          <td colspan="3">الإجمـــــــــــــــــــــــالي العــــــــام</td>
-          <td>${totals.malePass}</td>
-          <td>${totals.maleNotPass} <span class="sub-detail">(${totals.maleFailOnly} باقٍ / ${totals.maleNotAtt} لم يدخل)</span></td>
-          <td>${totals.maleTotal}</td>
-          <td>${totals.femalePass}</td>
-          <td>${totals.femaleNotPass} <span class="sub-detail">(${totals.femaleFailOnly} باقية / ${totals.femaleNotAtt} لم تدخل)</span></td>
-          <td>${totals.femaleTotal}</td>
-          <td><strong>${totals.grandTotal}</strong></td>
-        </tr>
-      </tbody>
-    </table>
+          <tr>
+            <th>حاصل</th>
+            <th>غير حاصل</th>
+            <th>إجمالي</th>
+            <th>حاصل</th>
+            <th>غير حاصل</th>
+            <th>إجمالي</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${yearRowHtml}
+          <tr class="off-total">
+            <td colspan="3" class="off-total-lbl">الإجمـــــــالي</td>
+            <td>${offNum(totals.malePass)}</td>
+            <td>${offNum(totals.maleNotPass)}</td>
+            <td>${offNum(totals.maleTotal)}</td>
+            <td>${offNum(totals.femalePass)}</td>
+            <td>${offNum(totals.femaleNotPass)}</td>
+            <td>${offNum(totals.femaleTotal)}</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="off-foot">
+        <div class="off-mission"><span class="off-lbl">رسالة الجامعة:</span> تسعى جامعة اللوتس إلى تقديم برامج أكاديمية متطورة من خلال كوادر متميزة وبيئة تعلم تكنولوجية فعالة لإعداد خريجين مؤهلين لتلبية احتياجات سوق العمل الحالية والمستقبلية. وذلك للمساهمة في تطوير المجتمع وتحقيق أهداف التنمية المستدامة في إطار من القيم والأخلاق المهنية.</div>
+        <div class="off-addr">محافظة المنيا ـ مدينة المنيا الجديدة (كمين الصفا) ت (موبايل)</div>
+        <div class="off-contact">
+          <img class="off-qr" src="${(typeof PRINT_ASSETS !== 'undefined' ? PRINT_ASSETS.qr : '')}" alt="QR">
+          <div class="off-contact-lines">
+            <span>Website: www.lum.edu.eg</span>
+            <span>Email: d.office.president@lum.edu.eg</span>
+          </div>
+        </div>
+      </div>
+    </div>
   `);
+  preparePrintOrientation(false);
 }
 
 /**
@@ -2330,7 +2510,7 @@ function renderDetailedStatisticalReport(container) {
   updateReportFilterNotice(filteredStudents.length);
   const filterDesc = getActiveFiltersDescription();
   const selectedYear = document.getElementById('reportYearFilter')?.value || '';
-  const yearsToProcess = selectedYear ? [selectedYear] : ACADEMIC_YEARS_LEVELS;
+  const yearsToProcess = selectedYear ? [selectedYear] : getVisibleYearLevels();
 
   const rowsData = yearsToProcess.map(lvl => {
     const list = filteredStudents.filter(s => s.year === lvl || normalizeYearName(s.year) === normalizeYearName(lvl));
@@ -2946,6 +3126,13 @@ function renderCollegesSummaryReport(container) {
   `);
 }
 
+
+// اتجاه الطباعة حسب نوع التقرير: خطاب الإحصائيات الرسمية طولي، والباقي عرضي
+function printOrientationForCurrentReport() {
+  const rt = document.getElementById('reportTypeSelector')?.value || 'officialLetter';
+  preparePrintOrientation(rt !== 'officialLetter');
+}
+
 function preparePrintOrientation(isLandscape = true) {
   let styleEl = document.getElementById('dynamic-print-orientation');
   if (!styleEl) {
@@ -2985,7 +3172,7 @@ window.addEventListener('beforeprint', () => {
     return;
   }
   renderSelectedReport();
-  preparePrintOrientation(true);
+  printOrientationForCurrentReport();
 });
 
 function setupPrintView(innerHtml) {
@@ -3089,7 +3276,7 @@ function exportCurrentReportToExcel() {
 
     if (reportType === 'officialLetter') {
       const selectedYear = document.getElementById('reportYearFilter')?.value || '';
-      const yearsToProcess = selectedYear ? [selectedYear] : ACADEMIC_YEARS_LEVELS;
+      const yearsToProcess = selectedYear ? [selectedYear] : getVisibleYearLevels();
 
       filename = 'احصائية_باعداد_الطلاب_تربية_عسكرية_جامعة_اللوتس.xlsx';
       sheetData = [
@@ -3146,7 +3333,7 @@ function exportCurrentReportToExcel() {
       ]);
     } else if (reportType === 'detailedStatisticsLetter') {
       const selectedYear = document.getElementById('reportYearFilter')?.value || '';
-      const yearsToProcess = selectedYear ? [selectedYear] : ACADEMIC_YEARS_LEVELS;
+      const yearsToProcess = selectedYear ? [selectedYear] : getVisibleYearLevels();
 
       filename = 'احصائية_تفصيلية_شاملة_تربية_عسكرية_جامعة_اللوتس.xlsx';
       sheetData = [
@@ -3570,7 +3757,7 @@ function showUploadPreviewModal(uploadType) {
 
   const existingCount = valid.filter(r => r.isExisting).length;
   const newCount = valid.filter(r => !r.isExisting).length;
-  const totalAfter = AppState.students.length + newCount;
+  const totalAfter = (AppState.allStudents || []).length + newCount;
 
   document.getElementById('uploadStatsSummary').innerHTML = `
     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px;">
@@ -3666,18 +3853,18 @@ async function commitPendingUpload() {
 
       // 1. المطابقة الذكية بالرقم القومي أولاً
       if (row.nationalId && row.nationalId.length >= 10) {
-        matchedIndex = AppState.students.findIndex(s => cleanNationalId(s.nationalId) === row.nationalId);
+        matchedIndex = AppState.allStudents.findIndex(s => cleanNationalId(s.nationalId) === row.nationalId);
       }
       // 2. المطابقة بكود الطالب كخيار بديل
       if (matchedIndex === -1 && row.code) {
-        matchedIndex = AppState.students.findIndex(s => cleanStudentCode(s.code) === row.code);
+        matchedIndex = AppState.allStudents.findIndex(s => cleanStudentCode(s.code) === row.code);
       }
       // المطابقة بالاسم أُلغيت نهائياً (المعرّف الأساسي: الرقم القومي ثم الكود)
 
       if (matchedIndex >= 0) {
         // تعديل بيانات ونتيجة الطالب الموجود مسبقاً دون حذف أي بيانات قديمة
-        const prev = AppState.students[matchedIndex];
-        AppState.students[matchedIndex] = {
+        const prev = AppState.allStudents[matchedIndex];
+        AppState.allStudents[matchedIndex] = {
           ...prev,
           name: row.name || prev.name,
           code: row.code || prev.code,
@@ -3701,8 +3888,8 @@ async function commitPendingUpload() {
         updatedCount++;
       } else {
         // إضافة طالب جديد برقم قومي جديد دون حذف أي طالب من الطلاب السابقين
-        AppState.students.push({
-          code: row.code || `2024${String(AppState.students.length + 1).padStart(4, '0')}`,
+        AppState.allStudents.push({
+          code: row.code || `2024${String(AppState.allStudents.length + 1).padStart(4, '0')}`,
           nationalId: row.nationalId,
           name: row.name || `طالب مقيد جديد`,
           gender: row.gender || 'male',
@@ -3725,7 +3912,8 @@ async function commitPendingUpload() {
       }
     });
 
-    logAuditAction('استيراد وتحديث إكسيل', `تم بالرقم القومي تعديل ${updatedCount} طالب وإضافة ${addedCount} طالب جديد من ملف ${AppState.pendingUpload.fileName} (إجمالي النظام: ${AppState.students.length})`);
+    applyYearVisibility();
+    logAuditAction('استيراد وتحديث إكسيل', `تم بالرقم القومي تعديل ${updatedCount} طالب وإضافة ${addedCount} طالب جديد من ملف ${AppState.pendingUpload.fileName} (إجمالي النظام: ${(AppState.allStudents || []).length})`);
     saveLocalState();
     await syncAllToFirebase();
 
@@ -3755,7 +3943,7 @@ function openEditStudentModal(identifier) {
   const cleanId = cleanNationalId(identifier);
   const cleanCd = cleanStudentCode(identifier);
 
-  const s = AppState.students.find(st => 
+  const s = (AppState.allStudents || AppState.students).find(st => 
     (cleanId && cleanNationalId(st.nationalId) === cleanId) ||
     (cleanCd && cleanStudentCode(st.code) === cleanCd) ||
     st.nationalId === identifier || 
@@ -3847,7 +4035,7 @@ function handleSaveStudentForm(e) {
     const cleanOrigKey = cleanNationalId(originalKey);
     const cleanOrigCode = cleanStudentCode(originalKey);
     
-    let idx = AppState.students.findIndex(s => 
+    let idx = AppState.allStudents.findIndex(s => 
       (cleanOrigKey && cleanNationalId(s.nationalId) === cleanOrigKey) ||
       (cleanOrigCode && cleanStudentCode(s.code) === cleanOrigCode) ||
       s.nationalId === originalKey ||
@@ -3856,11 +4044,11 @@ function handleSaveStudentForm(e) {
 
     // فحص إضافي بالرقم القومي الجديد إن وُجد
     if (idx === -1 && nationalId) {
-      idx = AppState.students.findIndex(s => cleanNationalId(s.nationalId) === nationalId);
+      idx = AppState.allStudents.findIndex(s => cleanNationalId(s.nationalId) === nationalId);
     }
 
     if (idx >= 0) {
-      const prev = AppState.students[idx];
+      const prev = AppState.allStudents[idx];
       const updatedStudent = {
         ...prev,
         code: code || prev.code || `2024${String(idx + 1).padStart(4, '0')}`,
@@ -3881,7 +4069,8 @@ function handleSaveStudentForm(e) {
         enrollmentGroup: enrollmentGroupOf(enrollment)
       };
 
-      AppState.students[idx] = updatedStudent;
+      AppState.allStudents[idx] = updatedStudent;
+      applyYearVisibility();
       logAuditAction('تعديل طالب', `تعديل بيانات ونتيجة الطالب: ${name} (${updatedStudent.code || updatedStudent.nationalId}) - الموقف: ${statusLabel}`);
       
       // حفظ فوري في التخزين المحلي والسحابي
@@ -3895,7 +4084,7 @@ function handleSaveStudentForm(e) {
     }
   } else {
     // إضافة طالب جديد
-    const exists = AppState.students.some(s => 
+    const exists = (AppState.allStudents || []).some(s => 
       (nationalId && cleanNationalId(s.nationalId) === nationalId) || 
       (code && cleanStudentCode(s.code) === code)
     );
@@ -3905,7 +4094,7 @@ function handleSaveStudentForm(e) {
     }
 
     const newStudent = {
-      code: code || `2024${String(AppState.students.length + 1).padStart(4, '0')}`,
+      code: code || `2024${String((AppState.allStudents || []).length + 1).padStart(4, '0')}`,
       nationalId,
       name,
       gender,
@@ -3925,7 +4114,8 @@ function handleSaveStudentForm(e) {
       endDate: ''
     };
 
-    AppState.students.unshift(newStudent);
+    AppState.allStudents.unshift(newStudent);
+    applyYearVisibility();
     logAuditAction('إضافة طالب', `إضافة طالب جديد: ${name} (${newStudent.code || newStudent.nationalId})`);
     
     saveLocalState();
@@ -3944,7 +4134,7 @@ function confirmDeleteStudent(identifier) {
   const cleanId = cleanNationalId(identifier);
   const cleanCd = cleanStudentCode(identifier);
 
-  const s = AppState.students.find(st => 
+  const s = (AppState.allStudents || AppState.students).find(st => 
     (cleanId && cleanNationalId(st.nationalId) === cleanId) ||
     (cleanCd && cleanStudentCode(st.code) === cleanCd) ||
     st.nationalId === identifier || 
@@ -3953,12 +4143,13 @@ function confirmDeleteStudent(identifier) {
   if (!s) return;
 
   if (confirm(`هل أنت متأكد تماماً من حذف بيانات الطالب:\n${s.name} (${s.code || s.nationalId})؟`)) {
-    AppState.students = AppState.students.filter(st => 
+    AppState.allStudents = AppState.allStudents.filter(st => 
       cleanNationalId(st.nationalId) !== cleanId && 
       cleanStudentCode(st.code) !== cleanCd &&
       st.nationalId !== identifier && 
       st.code !== identifier
     );
+    applyYearVisibility();
     removeStudentFromFirebase(identifier);
     logAuditAction('حذف طالب', `حذف الطالب: ${s.name} (${identifier})`);
     saveLocalState();
@@ -4086,9 +4277,10 @@ async function handleDeleteAcademicYear() {
 
   const confirmText = prompt(`⚠️ تحذير شديد الأهمية!\nسيتم حذف جميع سجلات الطلاب للعام الدراسي (${yearToDelete}).\nللتأكيد، اكتب باللغة العربية: تأكيد الحذف`);
   if (confirmText === 'تأكيد الحذف') {
-    const beforeCount = AppState.students.length;
-    AppState.students = AppState.students.filter(s => s.academicYear !== yearToDelete);
-    const deletedCount = beforeCount - AppState.students.length;
+    const beforeCount = (AppState.allStudents || []).length;
+    AppState.allStudents = (AppState.allStudents || []).filter(s => s.academicYear !== yearToDelete);
+    applyYearVisibility();
+    const deletedCount = beforeCount - AppState.allStudents.length;
 
     saveLocalState();
     await syncAllToFirebase();
@@ -4103,7 +4295,8 @@ async function handleDeleteAcademicYear() {
 async function handleResetFullDatabase() {
   const confirmText = prompt('🚨 تحذير بالغ الخطورة!\nسيتم مسح جميع بيانات الطلاب ونتائجهم نهائياً من النظام ومن السحابة.\nللتأكيد، اكتب بدقة: تأكيد الحذف الكلي');
   if (confirmText === 'تأكيد الحذف الكلي') {
-    AppState.students = [];
+    AppState.allStudents = [];
+    applyYearVisibility();
     saveLocalState();
     if (AppState.isOnline) {
       await fetch(`${DB_BASE_URL}/students.json`, { method: 'DELETE' });
@@ -4121,7 +4314,7 @@ function exportFullBackupJSON() {
     exportedAt: new Date().toISOString(),
     system: 'نظام إدارة التربية العسكرية والتربية الوطنية - جامعة اللوتس بالمنيا',
     designer: 'م. بولس سمير',
-    students: AppState.students,
+    students: AppState.allStudents || AppState.students,
     users: AppState.staffUsers,
     auditLogs: AppState.auditLogs
   };
@@ -4193,6 +4386,8 @@ function closeModal(modalId) {
 // ============================================================================
 let currentCardModalStudents = [];
 let currentCardModalFilteredStudents = [];
+let currentCardModalSortMode = 'code';   // ترتيب الكشف المفتوح (مستقل عن الإعداد العام)
+let currentCardModalQuery = '';
 let currentCardModalTitle = 'تفاصيل وبيانات الكشف';
 let currentCardModalSubtitle = 'كشف تفصيلي بالطلاب المسجلين';
 
@@ -4412,6 +4607,9 @@ function openCardModal(cardType, customTitle = '', customSubtitle = '', customLi
   }
 
   currentCardModalStudents = list;
+  currentCardModalSortMode = (AppState.sortMode === 'name') ? 'name' : 'code';
+  const sortSel = document.getElementById('cardModalSortSelect');
+  if (sortSel) sortSel.value = currentCardModalSortMode;
   currentCardModalTitle = (customTitle && !cardType.startsWith('college')) ? customTitle : defaultTitle;
   currentCardModalSubtitle = customSubtitle || defaultSubtitle;
 
@@ -4495,6 +4693,14 @@ function filterAndRenderCardModalTable(query = '') {
       String(s.phone || '').includes(q)
     );
   });
+
+  // ترتيب الكشف حسب اختيار المستخدم داخل الموديول نفسه
+  currentCardModalQuery = q;
+  if (currentCardModalSortMode === 'name') {
+    currentCardModalFilteredStudents.sort((a, b) => compareStudentName(a, b) || compareStudentCode(a, b));
+  } else {
+    currentCardModalFilteredStudents.sort((a, b) => compareStudentCode(a, b) || compareStudentName(a, b));
+  }
 
   const countBadge = document.getElementById('cardModalCountBadge');
   if (countBadge) {
@@ -4686,6 +4892,7 @@ function refreshAllViews() {
   if (window.__perf && window.__perf.firstNumbers === null) {
     window.__perf.firstNumbers = Math.round(performance.now());
   }
+  syncDisplayControls();
   populateEnrollmentFilters();
   populateSpecializationFilter();
   populateCourseFilter();
@@ -4706,6 +4913,16 @@ function refreshAllViews() {
 document.addEventListener('DOMContentLoaded', () => {
   // 1. تفعيل الوضع الداكن الافتراضي ونظام الثيم الاحترافي
   initTheme();
+
+  // إعدادات العرض المحفوظة (الترتيب + الفرق المخفية)
+  loadDisplaySettings();
+  syncDisplayControls();
+  document.querySelectorAll('.sort-mode-select').forEach(el => {
+    el.addEventListener('change', e => setSortMode(e.target.value));
+  });
+  document.querySelectorAll('[data-year-toggle]').forEach(el => {
+    el.addEventListener('change', e => setYearHidden(e.target.getAttribute('data-year-toggle'), !e.target.checked));
+  });
 
   // 2. مزامنة قاعدة البيانات والجلسة
   initDataSync();
@@ -4837,7 +5054,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // أزرار طباعة وتصدير التقرير وإعادة تحميل البيانات المعتمدة
   document.getElementById('btnPrintReport')?.addEventListener('click', () => {
     renderSelectedReport();
-    preparePrintOrientation(true);
+    printOrientationForCurrentReport();
     window.print();
   });
   document.getElementById('btnExportReportExcel')?.addEventListener('click', exportCurrentReportToExcel);
@@ -4928,6 +5145,15 @@ document.addEventListener('DOMContentLoaded', () => {
   if (cardSearchInput) {
     cardSearchInput.addEventListener('input', (e) => {
       filterAndRenderCardModalTable(e.target.value);
+    });
+  }
+
+  const cardSortSelect = document.getElementById('cardModalSortSelect');
+  if (cardSortSelect) {
+    cardSortSelect.addEventListener('change', (e) => {
+      currentCardModalSortMode = (e.target.value === 'name') ? 'name' : 'code';
+      filterAndRenderCardModalTable(currentCardModalQuery || '');
+      showToast(currentCardModalSortMode === 'name' ? 'ترتيب الكشف بقى بالاسم' : 'ترتيب الكشف بقى بالكود', 'info');
     });
   }
 

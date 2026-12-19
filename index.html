@@ -398,6 +398,11 @@
               <select id="filterCourse" class="select-filter" style="font-weight: 700; border-color: var(--primary);">
                 <option value="">جميع أرقام وأسماء الدورات</option>
               </select>
+
+              <select class="select-filter sort-mode-select" style="font-weight: 700; border-color: var(--success);" title="ترتيب الكشوف والجداول">
+                <option value="code">الترتيب: بالكود (تصاعدي)</option>
+                <option value="name">الترتيب: بالاسم (أبجدي)</option>
+              </select>
             </div>
 
             <div style="display: flex; gap: 8px;">
@@ -566,6 +571,18 @@
                 </select>
               </div>
 
+              <!-- ترتيب الكشوف -->
+              <div class="filter-field">
+                <label>
+                  <i class="fas fa-sort-alpha-down"></i>
+                  ترتيب الكشف:
+                </label>
+                <select class="select-filter sort-mode-select">
+                  <option value="code">بالكود (تصاعدي)</option>
+                  <option value="name">بالاسم (أبجدي)</option>
+                </select>
+              </div>
+
               <!-- فلتر النوع -->
               <div class="filter-field">
                 <label for="reportGenderFilter">
@@ -713,6 +730,46 @@
            ================================================================ -->
       <section id="adminTab" class="app-section admin-only">
         <div style="max-width: 860px; margin: 0 auto;">
+          <!-- إعدادات العرض: الترتيب وظهور الفرق -->
+          <div class="card" style="margin-bottom: 18px;">
+            <div class="card-header">
+              <div class="card-title">
+                <i class="fas fa-sliders-h"></i>
+                إعدادات العرض والترتيب
+              </div>
+            </div>
+
+            <div style="display: flex; flex-direction: column; gap: 16px;">
+              <div>
+                <label style="display:block; font-size:0.85rem; font-weight:800; color: var(--text-muted); margin-bottom:6px;">ترتيب الكشوف والجداول والتقارير:</label>
+                <select class="select-filter sort-mode-select" style="width: 100%; font-weight: 700;">
+                  <option value="code">بالكود الجامعي (تصاعدي)</option>
+                  <option value="name">بالاسم (ترتيب أبجدي عربي)</option>
+                </select>
+                <div style="font-size:0.76rem; color: var(--text-muted); margin-top:4px;">الترتيب بيتطبق على الجداول والتقارير والطباعة وتصدير Excel.</div>
+              </div>
+
+              <div>
+                <div style="font-size:0.85rem; font-weight:800; color: var(--text-muted); margin-bottom:8px;">ظهور الفرق الدراسية في النظام:</div>
+                <div style="display:flex; flex-direction:column; gap:10px;">
+                  <label style="display:flex; align-items:center; gap:10px; padding:10px 12px; background: var(--bg-alt); border:1px solid var(--border-color); border-radius: var(--radius-md); cursor:pointer;">
+                    <input type="checkbox" data-year-toggle="السنة الرابعة" checked style="width:18px; height:18px; accent-color: var(--gold);">
+                    <span style="font-weight:700;">السنة الرابعة</span>
+                  </label>
+                  <label style="display:flex; align-items:center; gap:10px; padding:10px 12px; background: var(--bg-alt); border:1px solid var(--border-color); border-radius: var(--radius-md); cursor:pointer;">
+                    <input type="checkbox" data-year-toggle="السنة الخامسة" checked style="width:18px; height:18px; accent-color: var(--gold);">
+                    <span style="font-weight:700;">السنة الخامسة</span>
+                  </label>
+                  <label style="display:flex; align-items:center; gap:10px; padding:10px 12px; background: var(--bg-alt); border:1px solid var(--border-color); border-radius: var(--radius-md); cursor:pointer;">
+                    <input type="checkbox" data-year-toggle="السنة السادسة" checked style="width:18px; height:18px; accent-color: var(--gold);">
+                    <span style="font-weight:700;">السنة السادسة</span>
+                  </label>
+                </div>
+                <div style="font-size:0.76rem; color: var(--text-muted); margin-top:6px;">لو شلت العلامة، الفرقة تختفي من الفلاتر والقوائم والإحصائيات والكشوف والطباعة، والأرقام تتعدل على الظاهر بس. الإعداد بيتحفظ ويفضل زي ما هو بعد إغلاق البرنامج.</div>
+              </div>
+            </div>
+          </div>
+
           <!-- النسخ الاحتياطي وإدارة البيانات -->
           <div class="card">
             <div class="card-header">
@@ -803,7 +860,11 @@
             <input type="text" id="cardModalSearchInput" placeholder="بحث فوري في هذا الكشف (بالاسم، الرقم القومي، الكود، الكلية)...">
           </div>
 
-          <div style="display: flex; gap: 10px; align-items: center;">
+          <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+            <select id="cardModalSortSelect" class="select-filter" style="font-weight: 700; padding: 6px 10px;" title="ترتيب هذا الكشف (مستقل عن الإعداد العام)">
+              <option value="code">الترتيب: بالكود</option>
+              <option value="name">الترتيب: بالاسم</option>
+            </select>
             <button id="btnExportCardModalExcel" class="btn btn-outline btn-sm" style="font-weight: 700;">
               <i class="fas fa-file-excel" style="color: #10b981;"></i>
               تصدير Excel
@@ -1089,6 +1150,9 @@
 
   <!-- ملف البيانات الاسترشادية النموذجية لجامعة اللوتس -->
   <script src="js/sample-data.js"></script>
+
+  <!-- شعار الجامعة وكود QR للطباعة الرسمية -->
+  <script src="js/print-assets.js"></script>
 
   <!-- ملف المنطق والبرمجة الرئيسي -->
   <script src="js/app.js"></script>

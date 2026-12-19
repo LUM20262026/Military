@@ -2010,3 +2010,41 @@ body[data-theme="light"] .theme-toggle-btn:hover {
   #cardDetailModal table { font-size: 0.72rem !important; }
   #cardDetailModal table th, #cardDetailModal table td { padding: 6px 4px !important; }
 }
+
+/* ==========================================================================
+   نموذج الخطاب الرسمي لطباعة الإحصائيات المعتمدة (مطابق لنموذج الجامعة)
+   ========================================================================== */
+.off-letter {
+  width: 100%;
+  max-width: 188mm;
+  margin: 0 auto;
+  color: #000000;
+  background: #ffffff;
+  direction: rtl;
+  font-family: 'Times New Roman', 'Traditional Arabic', 'Simplified Arabic', Arial, serif;
+}
+.off-head { display: flex; align-items: center; justify-content: space-between; gap: 6mm; }
+.off-head-side { flex: 1; text-align: center; font-weight: 700; line-height: 1.15; color: #000; }
+.off-head-en { font-family: 'Times New Roman', serif; font-size: 17pt; }
+.off-head-ar { font-family: 'Traditional Arabic', 'Times New Roman', serif; font-size: 19pt; font-weight: 900; }
+.off-head-logo { flex: 0 0 auto; }
+.off-head-logo img { height: 23mm; width: auto; }
+.off-vision { margin-top: 2.5mm; border: 1.2px solid #000; border-radius: 7px; padding: 1.2mm 3mm; font-size: 9.8pt; font-weight: 700; line-height: 1.4; }
+.off-lbl { font-weight: 900; }
+.off-office { margin-top: 1.2mm; text-align: right; font-size: 12pt; font-weight: 900; }
+.off-rule { margin-top: 1.2mm; border-top: 2.5px solid #000; border-bottom: 1px solid #000; height: 2.4px; }
+.off-title { margin: 5mm 0 3mm; text-align: center; font-size: 14pt; font-weight: 900; color: #000; line-height: 1.5; }
+.off-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.off-table th, .off-table td { border: 1px solid #000; padding: 1.4mm 1mm; text-align: center; font-size: 11pt; font-weight: 700; }
+.off-table thead th { font-weight: 900; }
+.off-table .off-m { width: 7mm; }
+.off-table .off-univ { width: 21mm; }
+.off-table .off-year { width: 27mm; }
+.off-table .off-total td { font-weight: 900; }
+.off-table .off-total-lbl { white-space: nowrap; }
+.off-foot { margin-top: 7mm; }
+.off-mission { border: 1.2px solid #000; border-radius: 7px; padding: 1.4mm 3mm; font-size: 9.5pt; font-weight: 700; line-height: 1.5; text-align: center; }
+.off-addr { margin-top: 1.5mm; text-align: center; font-size: 10.5pt; font-weight: 900; }
+.off-contact { position: relative; margin-top: 1.5mm; min-height: 16mm; display: flex; align-items: center; justify-content: center; }
+.off-contact-lines { display: flex; gap: 12mm; font-family: 'Times New Roman', serif; font-size: 10.5pt; font-weight: 700; direction: ltr; }
+.off-qr { position: absolute; left: 0; bottom: 0; width: 15mm; height: 15mm; }
