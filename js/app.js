@@ -253,6 +253,25 @@ if (typeof window !== 'undefined') {
 // ============================================================================
 // محرك التحليل والتحقق من الرقم القومي المصري (Egyptian National ID Parser)
 // ============================================================================
+
+// حساب السن بالظبط (بالسنة والشهر) مع قلب السن في يوم الميلاد نفسه
+function calcExactAge(birthYear, birthMonth, birthDay, today) {
+  const t = today || new Date();
+  let years = t.getFullYear() - birthYear;
+  let months = (t.getMonth() + 1) - birthMonth;
+  let days = t.getDate() - birthDay;
+  if (days < 0) months -= 1;
+  if (months < 0) { years -= 1; months += 12; }
+  if (years < 0) { years = 0; months = 0; }
+  const mTxt = months === 0 ? '' : (months === 1 ? ' وشهر' : (months === 2 ? ' وشهرين' : (months <= 10 ? ` و${months} شهور` : ` و${months} شهر`)));
+  const text = `${years} سنة${mTxt}`;
+  return { years, months, days, text };
+}
+
+function formatBirthDateText(y, m, d) {
+  return `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}/${y}`;
+}
+
 function parseEgyptianNationalId(idStr) {
   if (idStr === null || idStr === undefined || idStr === '') return { isValid: false, error: 'الرقم غير محدد' };
   const cleanId = cleanNationalId(idStr);
@@ -283,18 +302,28 @@ function parseEgyptianNationalId(idStr) {
   const genderAr = gender === 'male' ? 'ذكر' : 'أنثى';
 
   const birthDateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-  
-  // حساب السن التقريبي
-  const currentYear = new Date().getFullYear();
-  const approxAge = currentYear - year;
+
+  // التأكد أن التاريخ حقيقي (مش 31 فبراير مثلاً)
+  const dtCheck = new Date(year, month - 1, day);
+  if (dtCheck.getFullYear() !== year || dtCheck.getMonth() !== month - 1 || dtCheck.getDate() !== day) {
+    return { isValid: false, error: 'تاريخ الميلاد في الرقم القومي غير صحيح' };
+  }
+
+  // السن بالظبط من تاريخ الميلاد (بيقلب في يوم الميلاد)
+  const ageInfo = calcExactAge(year, month, day);
 
   return {
     isValid: true,
     birthDate: birthDateStr,
+    birthDateText: formatBirthDateText(year, month, day),
     governorate,
+    governorateLabel: 'محافظة الميلاد',
     gender,
     genderAr,
-    approxAge
+    ageYears: ageInfo.years,
+    ageMonths: ageInfo.months,
+    ageText: ageInfo.text,
+    approxAge: ageInfo.years
   };
 }
 
@@ -1636,8 +1665,22 @@ function openStudentDossier(identifier) {
             <td>${escapeHtml(courseInfo.grade || (isPass ? 'اجتياز' : '-'))}</td>
           </tr>
           <tr>
-            <td class="label-col">تاريخ الميلاد ومحافظة القيد:</td>
-            <td>${nidInfo.isValid ? `${nidInfo.birthDate} - محافظة ${nidInfo.governorate} (السن التقريبي: ${nidInfo.approxAge} سنة)` : 'غير متوفر'}</td>
+            <td class="label-col">تاريخ الميلاد:</td>
+            <td>${nidInfo.isValid ? `<strong style="font-family: monospace; font-size: 1rem;">${nidInfo.birthDateText}</strong>` : 'غير متوفر في الرقم القومي'}</td>
+          </tr>
+          <tr>
+            <td class="label-col">السن:</td>
+            <td>${nidInfo.isValid ? `<strong style="color: var(--gold-light);">${nidInfo.ageText}</strong>` : 'غير متوفر في الرقم القومي'}</td>
+          </tr>
+          <tr>
+            <td class="label-col">محافظة الميلاد:</td>
+            <td>${nidInfo.isValid ? escapeHtml(nidInfo.governorate) : 'غير متوفر في الرقم القومي'}</td>
+          </tr>
+          <tr>
+            <td class="label-col" style="border: none;"></td>
+            <td style="border: none; font-size: 0.72rem; color: var(--text-muted); padding-top: 4px;">
+              <i class="fas fa-info-circle"></i> تاريخ الميلاد والسن ومحافظة الميلاد مستخرجة تلقائياً من الرقم القومي (14 رقماً) — السن محسوب حتى تاريخ ${new Date().toLocaleDateString('ar-EG')}
+            </td>
           </tr>
           <tr>
             <td class="label-col">رقم الهاتف:</td>
@@ -1697,6 +1740,7 @@ function printIndividualCertificate(student) {
         &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp;
         <strong>الفرقة الدراسية:</strong> ${escapeHtml(student.year || '-')}
         <br>
+        ${(() => { const b = parseEgyptianNationalId(student.nationalId || ''); return b.isValid ? `<strong>تاريخ الميلاد:</strong> ${b.birthDateText} &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp; <strong>السن:</strong> ${b.ageText} &nbsp;&nbsp;&nbsp;|&nbsp;&nbsp;&nbsp; <strong>محافظة الميلاد:</strong> ${escapeHtml(b.governorate)}<br>` : ''; })()}
         ${student.status === 'pass' 
           ? `قد <strong>اجتـاز بنجـاح</strong> دورة التربية العسكرية المقررة قانوناً وحصل على تقدير: <strong>(${escapeHtml(student.grade || 'امتياز')})</strong>، وقد أُعطيت له هذه الشهادة بناءً على طلبه لتقديمها إلى شؤون الطلاب.`
           : student.status === 'fail'
@@ -1812,6 +1856,7 @@ function resetReportFilters() {
 }
 
 function renderSelectedReport() {
+  window.__reportCells = {};
   const reportType = document.getElementById('reportTypeSelector')?.value || 'officialLetter';
   const container = document.getElementById('reportPreviewArea');
   if (!container) return;
@@ -1858,10 +1903,16 @@ function renderSelectedReport() {
 // ============================================================================
 function buildMatrixRows(list, dim) {
   const rowOf = (label, items, meta) => {
-    const p = items.filter(s => s.status === 'pass').length;
-    const f = items.filter(s => s.status === 'fail').length;
-    const n = items.filter(s => s.status === 'not_attended').length;
-    return { label, meta: meta || '', pass: p, fail: f, notAtt: n, total: items.length, rate: items.length ? ((p / items.length) * 100).toFixed(1) : '0' };
+    const passList = items.filter(s => s.status === 'pass');
+    const failList = items.filter(s => s.status === 'fail');
+    const notAttList = items.filter(s => s.status === 'not_attended');
+    return {
+      label, meta: meta || '',
+      pass: passList.length, fail: failList.length, notAtt: notAttList.length,
+      total: items.length,
+      rate: items.length ? ((passList.length / items.length) * 100).toFixed(1) : '0',
+      _lists: { pass: passList, fail: failList, notAtt: notAttList, all: items }
+    };
   };
   const rows = [];
   if (dim === 'enrollment') {
@@ -1890,9 +1941,44 @@ function buildMatrixRows(list, dim) {
   return rows;
 }
 
+
+// ============================================================================
+// أرقام التقارير القابلة للضغط — كل رقم يفتح كشف الطلاب اللي وراه
+// ============================================================================
+window.__reportCells = window.__reportCells || {};
+let __rcSeq = 0;
+
+function rcRegister(title, subtitle, list) {
+  const key = 'rc' + (++__rcSeq);
+  window.__reportCells[key] = { title: title || 'كشف الطلاب', subtitle: subtitle || '', list: Array.isArray(list) ? list : [] };
+  return key;
+}
+
+function rcNum(value, title, subtitle, list, extraStyle) {
+  const arr = Array.isArray(list) ? list : [];
+  const disp = (typeof value === 'number') ? value.toLocaleString('ar-EG') : String(value);
+  if (!arr.length) return `<span style="opacity:.55;">${disp}</span>`;
+  const key = rcRegister(title, subtitle, arr);
+  return `<span class="rc-num" onclick="openReportCell('${key}')" title="اضغط لعرض كشف الطلاب (${arr.length.toLocaleString('ar-EG')})" style="cursor:pointer; ${extraStyle || ''}">${disp}</span>`;
+}
+
+function openReportCell(key) {
+  const c = window.__reportCells[key];
+  if (!c) { showToast('هذا الكشف انتهت صلاحيته، افتح التقرير من جديد', 'warning'); return; }
+  openCardModal('custom_list', c.title, c.subtitle, c.list);
+}
+window.openReportCell = openReportCell;
+window.rcNum = rcNum;
+
 function matrixTableHtml(rows, dim, title, filterDesc) {
   const totals = rows.reduce((a, r) => ({ pass: a.pass + r.pass, fail: a.fail + r.fail, notAtt: a.notAtt + r.notAtt, total: a.total + r.total }), { pass: 0, fail: 0, notAtt: 0, total: 0 });
   const dimLabel = { enrollment: 'حالة القيد', enrollment_group: 'حالة القيد (تجميع)', college: 'الكلية', year: 'الفرقة الدراسية', gender: 'النوع', enrollment_college: 'حالة القيد داخل كل كلية' }[dim] || 'حالة القيد';
+  const totalLists = {
+    pass: rows.reduce((a, r) => a.concat(r._lists.pass), []),
+    fail: rows.reduce((a, r) => a.concat(r._lists.fail), []),
+    notAtt: rows.reduce((a, r) => a.concat(r._lists.notAtt), []),
+    all: rows.reduce((a, r) => a.concat(r._lists.all), [])
+  };
   return `
     <div class="report-sheet-card">
       <div style="text-align: center; margin-bottom: 18px;">
@@ -1917,19 +2003,19 @@ function matrixTableHtml(rows, dim, title, filterDesc) {
             ${rows.map(r => `
               <tr>
                 <td style="text-align: right; font-weight: 700;">${escapeHtml(r.label)}</td>
-                <td class="cell-pass">${r.pass.toLocaleString('ar-EG')}</td>
-                <td class="cell-fail">${r.fail.toLocaleString('ar-EG')}</td>
-                <td class="cell-pending">${r.notAtt.toLocaleString('ar-EG')}</td>
-                <td class="cell-total"><strong>${r.total.toLocaleString('ar-EG')}</strong></td>
-                <td style="font-weight: 800; color: var(--gold);">${r.rate}%</td>
+                <td class="cell-pass">${rcNum(r.pass, `${dimLabel}: ${r.label} — حاصل (اجتاز)`, 'مصفوفة التقاطع: حاصل (اجتاز الدورة)', r._lists.pass)}</td>
+                <td class="cell-fail">${rcNum(r.fail, `${dimLabel}: ${r.label} — غير حاصل (لم يجتز)`, 'مصفوفة التقاطع: غير حاصل (لم يجتز)', r._lists.fail)}</td>
+                <td class="cell-pending">${rcNum(r.notAtt, `${dimLabel}: ${r.label} — لم يدخل أي دورة`, 'مصفوفة التقاطع: لم يدخل أي دورة بعد', r._lists.notAtt)}</td>
+                <td class="cell-total"><strong>${rcNum(r.total, `${dimLabel}: ${r.label} — الإجمالي`, 'مصفوفة التقاطع: كل طلاب هذا الصف', r._lists.all)}</strong></td>
+                <td style="font-weight: 800; color: var(--gold);">${rcNum(r.rate + '%', `${dimLabel}: ${r.label} — الحاصلون (أساس النسبة)`, 'النسبة تُحسب على الحاصلين من إجمالي الصف', r._lists.pass)}</td>
               </tr>`).join('')}
             <tr style="border-top: 3px solid var(--primary); font-weight: 900;">
               <td style="text-align: right; color: var(--primary);">الإجمــــــــــــالي العــــــــــام</td>
-              <td class="cell-pass">${totals.pass.toLocaleString('ar-EG')}</td>
-              <td class="cell-fail">${totals.fail.toLocaleString('ar-EG')}</td>
-              <td class="cell-pending">${totals.notAtt.toLocaleString('ar-EG')}</td>
-              <td class="cell-total">${totals.total.toLocaleString('ar-EG')}</td>
-              <td style="color: var(--gold);">${totals.total ? ((totals.pass / totals.total) * 100).toFixed(1) : '0'}%</td>
+              <td class="cell-pass">${rcNum(totals.pass, 'مصفوفة التقاطع — الإجمالي العام — حاصل (اجتاز)', 'كل الصفوف: الحاصلون (اجتازوا)', totalLists.pass)}</td>
+              <td class="cell-fail">${rcNum(totals.fail, 'مصفوفة التقاطع — الإجمالي العام — غير حاصل (لم يجتز)', 'كل الصفوف: غير الحاصلين (لم يجتزوا)', totalLists.fail)}</td>
+              <td class="cell-pending">${rcNum(totals.notAtt, 'مصفوفة التقاطع — الإجمالي العام — لم يدخل أي دورة', 'كل الصفوف: لم يدخلوا أي دورة بعد', totalLists.notAtt)}</td>
+              <td class="cell-total">${rcNum(totals.total, 'مصفوفة التقاطع — الإجمالي العام', 'كل السجلات في المصفوفة', totalLists.all)}</td>
+              <td style="color: var(--gold);">${rcNum(totals.total ? ((totals.pass / totals.total) * 100).toFixed(1) + '%' : '0%', 'مصفوفة التقاطع — الإجمالي العام — الحاصلون (أساس النسبة)', 'النسبة العامة تُحسب على الحاصلين من كل السجلات', totalLists.pass)}</td>
             </tr>
           </tbody>
         </table>
@@ -2037,9 +2123,24 @@ function renderOfficialStatisticalReport(container) {
       femaleNotAtt,
       femaleNotPass,
       femaleTotal,
-      grandTotal
+      grandTotal,
+      _lists: {
+        malePass: males.filter(s => s.status === 'pass'),
+        maleFail: males.filter(s => s.status === 'fail'),
+        maleNotAtt: males.filter(s => s.status === 'not_attended'),
+        maleNotPass: males.filter(s => s.status !== 'pass'),
+        males: males,
+        femalePass: females.filter(s => s.status === 'pass'),
+        femaleFail: females.filter(s => s.status === 'fail'),
+        femaleNotAtt: females.filter(s => s.status === 'not_attended'),
+        femaleNotPass: females.filter(s => s.status !== 'pass'),
+        females: females,
+        all: list
+      }
     };
   });
+
+  const _cat = (rows, key) => rows.reduce((a, r) => a.concat(r._lists[key] || []), []);
 
   // حساب المجاميع الكلية
   const totals = rowsData.reduce((acc, r) => ({
@@ -2059,6 +2160,20 @@ function renderOfficialStatisticalReport(container) {
     femalePass: 0, femaleFailOnly: 0, femaleNotAtt: 0, femaleNotPass: 0, femaleTotal: 0,
     grandTotal: 0
   });
+
+  totals._lists = {
+    malePass: _cat(rowsData, 'malePass'),
+    maleFail: _cat(rowsData, 'maleFail'),
+    maleNotAtt: _cat(rowsData, 'maleNotAtt'),
+    maleNotPass: _cat(rowsData, 'maleNotPass'),
+    males: _cat(rowsData, 'males'),
+    femalePass: _cat(rowsData, 'femalePass'),
+    femaleFail: _cat(rowsData, 'femaleFail'),
+    femaleNotAtt: _cat(rowsData, 'femaleNotAtt'),
+    femaleNotPass: _cat(rowsData, 'femaleNotPass'),
+    females: _cat(rowsData, 'females'),
+    all: _cat(rowsData, 'all')
+  };
 
   const tableHtml = `
     <div class="report-sheet-card">
@@ -2102,21 +2217,21 @@ function renderOfficialStatisticalReport(container) {
                 <td><strong>${idx + 1}</strong></td>
                 <td>${idx === 0 ? '<strong style="color:var(--primary);">جامعة اللوتس</strong>' : ''}</td>
                 <td><strong>${escapeHtml(row.level)}</strong></td>
-                <td>${row.grandTotal > 0 ? `<strong style="color: var(--success);">${row.malePass.toLocaleString('ar-EG')}</strong>` : '-'}</td>
+                <td>${row.grandTotal > 0 ? `<strong style="color: var(--success);">${rcNum(row.malePass, `الاحصائية العددية — ${row.level} — ذكور حاصل`, 'حاصل (اجتاز الدورة)', row._lists.malePass)}</strong>` : '-'}</td>
                 <td>${row.grandTotal > 0 ? `
-                  <strong style="color: var(--danger);">${row.maleNotPass.toLocaleString('ar-EG')}</strong>
-                  <span class="sub-detail">(راسب: ${row.maleFailOnly.toLocaleString('ar-EG')} / لم يؤدِ: ${row.maleNotAtt.toLocaleString('ar-EG')})</span>
+                  <strong style="color: var(--danger);">${rcNum(row.maleNotPass, `الاحصائية العددية — ${row.level} — ذكور غير حاصل`, 'غير حاصل (إجمالي)', row._lists.maleNotPass)}</strong>
+                  <span class="sub-detail">(راسب: ${rcNum(row.maleFailOnly, `الاحصائية العددية — ${row.level} — ذكور راسب`, 'راسب (باقٍ للإعادة)', row._lists.maleFail)} / لم يؤدِ: ${rcNum(row.maleNotAtt, `الاحصائية العددية — ${row.level} — ذكور لم يؤدِّ`, 'لم يدخل أي دورة بعد', row._lists.maleNotAtt)})</span>
                 ` : '-'}</td>
-                <td style="font-weight: 800;">${row.grandTotal > 0 ? row.maleTotal.toLocaleString('ar-EG') : '-'}</td>
+                <td style="font-weight: 800;">${row.grandTotal > 0 ? rcNum(row.maleTotal, `الاحصائية العددية — ${row.level} — إجمالي الذكور`, 'كل الطلبة الذكور', row._lists.males) : '-'}</td>
                 
-                <td>${row.grandTotal > 0 ? `<strong style="color: var(--success);">${row.femalePass.toLocaleString('ar-EG')}</strong>` : '-'}</td>
+                <td>${row.grandTotal > 0 ? `<strong style="color: var(--success);">${rcNum(row.femalePass, `الاحصائية العددية — ${row.level} — إناث حاصلة`, 'حاصلة (اجتازت الدورة)', row._lists.femalePass)}</strong>` : '-'}</td>
                 <td>${row.grandTotal > 0 ? `
-                  <strong style="color: var(--danger);">${row.femaleNotPass.toLocaleString('ar-EG')}</strong>
-                  <span class="sub-detail">(راسب: ${row.femaleFailOnly.toLocaleString('ar-EG')} / لم يؤدِ: ${row.femaleNotAtt.toLocaleString('ar-EG')})</span>
+                  <strong style="color: var(--danger);">${rcNum(row.femaleNotPass, `الاحصائية العددية — ${row.level} — إناث غير حاصلة`, 'غير حاصلة (إجمالي)', row._lists.femaleNotPass)}</strong>
+                  <span class="sub-detail">(راسبة: ${rcNum(row.femaleFailOnly, `الاحصائية العددية — ${row.level} — إناث راسبة`, 'راسبة (باقية للإعادة)', row._lists.femaleFail)} / لم تؤدِّ: ${rcNum(row.femaleNotAtt, `الاحصائية العددية — ${row.level} — إناث لم تؤدِّ`, 'لم تدخل أي دورة بعد', row._lists.femaleNotAtt)})</span>
                 ` : '-'}</td>
-                <td style="font-weight: 800;">${row.grandTotal > 0 ? row.femaleTotal.toLocaleString('ar-EG') : '-'}</td>
+                <td style="font-weight: 800;">${row.grandTotal > 0 ? rcNum(row.femaleTotal, `الاحصائية العددية — ${row.level} — إجمالي الإناث`, 'كل الطالبات الإناث', row._lists.females) : '-'}</td>
                 
-                <td style="background: rgba(245, 158, 11, 0.15); font-weight: 900; font-size: 1rem; color: var(--gold);">${row.grandTotal > 0 ? row.grandTotal.toLocaleString('ar-EG') : '-'}</td>
+                <td style="background: rgba(245, 158, 11, 0.15); font-weight: 900; font-size: 1rem; color: var(--gold);">${row.grandTotal > 0 ? rcNum(row.grandTotal, `الاحصائية العددية — ${row.level} — الإجمالي`, 'إجمالي طلاب الفرقة', row._lists.all) : '-'}</td>
               </tr>
             `).join('')}
             
@@ -2125,21 +2240,21 @@ function renderOfficialStatisticalReport(container) {
               <td colspan="3" style="text-align: center; font-weight: 900;">
                 الإجمـــــــــــــــــــــــالي العــــــــام
               </td>
-              <td style="color: var(--success); font-weight: 900;">${totals.malePass.toLocaleString('ar-EG')}</td>
+              <td style="color: var(--success); font-weight: 900;">${rcNum(totals.malePass, 'الاحصائية العددية — الإجمالي العام — ذكور حاصل', 'حاصل (اجتاز الدورة)', totals._lists.malePass)}</td>
               <td style="color: var(--danger); font-weight: 900;">
-                <strong>${totals.maleNotPass.toLocaleString('ar-EG')}</strong>
-                <span class="sub-detail">(راسب: ${totals.maleFailOnly.toLocaleString('ar-EG')} / لم يؤدِ: ${totals.maleNotAtt.toLocaleString('ar-EG')})</span>
+                <strong>${rcNum(totals.maleNotPass, 'الاحصائية العددية — الإجمالي العام — ذكور غير حاصل', 'غير حاصل (إجمالي)', totals._lists.maleNotPass)}</strong>
+                <span class="sub-detail">(راسب: ${rcNum(totals.maleFailOnly, 'الاحصائية العددية — الإجمالي العام — ذكور راسب', 'راسب (باقٍ للإعادة)', totals._lists.maleFail)} / لم يؤدِ: ${rcNum(totals.maleNotAtt, 'الاحصائية العددية — الإجمالي العام — ذكور لم يؤدِّ', 'لم يدخل أي دورة بعد', totals._lists.maleNotAtt)})</span>
               </td>
-              <td style="font-weight: 900;">${totals.maleTotal.toLocaleString('ar-EG')}</td>
+              <td style="font-weight: 900;">${rcNum(totals.maleTotal, 'الاحصائية العددية — الإجمالي العام — إجمالي الذكور', 'كل الطلبة الذكور', totals._lists.males)}</td>
               
-              <td style="color: var(--success); font-weight: 900;">${totals.femalePass.toLocaleString('ar-EG')}</td>
+              <td style="color: var(--success); font-weight: 900;">${rcNum(totals.femalePass, 'الاحصائية العددية — الإجمالي العام — إناث حاصلة', 'حاصلة (اجتازت الدورة)', totals._lists.femalePass)}</td>
               <td style="color: var(--danger); font-weight: 900;">
-                <strong>${totals.femaleNotPass.toLocaleString('ar-EG')}</strong>
-                <span class="sub-detail">(راسب: ${totals.femaleFailOnly.toLocaleString('ar-EG')} / لم يؤدِ: ${totals.femaleNotAtt.toLocaleString('ar-EG')})</span>
+                <strong>${rcNum(totals.femaleNotPass, 'الاحصائية العددية — الإجمالي العام — إناث غير حاصلة', 'غير حاصلة (إجمالي)', totals._lists.femaleNotPass)}</strong>
+                <span class="sub-detail">(راسبة: ${rcNum(totals.femaleFailOnly, 'الاحصائية العددية — الإجمالي العام — إناث راسبة', 'راسبة (باقية للإعادة)', totals._lists.femaleFail)} / لم تؤدِّ: ${rcNum(totals.femaleNotAtt, 'الاحصائية العددية — الإجمالي العام — إناث لم تؤدِّ', 'لم تدخل أي دورة بعد', totals._lists.femaleNotAtt)})</span>
               </td>
-              <td style="font-weight: 900;">${totals.femaleTotal.toLocaleString('ar-EG')}</td>
+              <td style="font-weight: 900;">${rcNum(totals.femaleTotal, 'الاحصائية العددية — الإجمالي العام — إجمالي الإناث', 'كل الطالبات الإناث', totals._lists.females)}</td>
               
-              <td style="background: rgba(245, 158, 11, 0.25); font-weight: 900; color: var(--gold); font-size: 1.05rem;">${totals.grandTotal.toLocaleString('ar-EG')}</td>
+              <td style="background: rgba(245, 158, 11, 0.25); font-weight: 900; color: var(--gold); font-size: 1.05rem;">${rcNum(totals.grandTotal, 'الاحصائية العددية — الإجمالي العام', 'إجمالي كل الطلاب', totals._lists.all)}</td>
             </tr>
           </tbody>
         </table>
@@ -2242,9 +2357,22 @@ function renderDetailedStatisticalReport(container) {
       fPass, fFail, fNotAtt, fTotal,
       grandTotal,
       passTotal,
-      passRate
+      passRate,
+      _lists: {
+        mPass: males.filter(s => s.status === 'pass'),
+        mFail: males.filter(s => s.status === 'fail'),
+        mNotAtt: males.filter(s => s.status === 'not_attended'),
+        males: males,
+        fPass: females.filter(s => s.status === 'pass'),
+        fFail: females.filter(s => s.status === 'fail'),
+        fNotAtt: females.filter(s => s.status === 'not_attended'),
+        females: females,
+        all: list
+      }
     };
   });
+
+  const _dcat = (rows, key) => rows.reduce((a, r) => a.concat(r._lists[key] || []), []);
 
   const totals = rowsData.reduce((acc, r) => ({
     mPass: acc.mPass + r.mPass,
@@ -2262,6 +2390,12 @@ function renderDetailedStatisticalReport(container) {
     fPass: 0, fFail: 0, fNotAtt: 0, fTotal: 0,
     grandTotal: 0, passTotal: 0
   });
+
+  totals._lists = {
+    mPass: _dcat(rowsData, 'mPass'), mFail: _dcat(rowsData, 'mFail'), mNotAtt: _dcat(rowsData, 'mNotAtt'), males: _dcat(rowsData, 'males'),
+    fPass: _dcat(rowsData, 'fPass'), fFail: _dcat(rowsData, 'fFail'), fNotAtt: _dcat(rowsData, 'fNotAtt'), females: _dcat(rowsData, 'females'),
+    all: _dcat(rowsData, 'all')
+  };
 
   const html = `
     <div class="report-sheet-card">
@@ -2306,17 +2440,17 @@ function renderDetailedStatisticalReport(container) {
                 <td>${idx === 0 ? '<strong style="color:var(--primary);">جامعة اللوتس</strong>' : ''}</td>
                 <td><strong>${escapeHtml(r.level)}</strong></td>
 
-                <td style="color: var(--success); font-weight: 700;">${r.mPass.toLocaleString('ar-EG')}</td>
-                <td style="color: var(--danger); font-weight: 700;">${r.mFail.toLocaleString('ar-EG')}</td>
-                <td style="color: var(--warning-text); font-weight: 700;">${r.mNotAtt.toLocaleString('ar-EG')}</td>
-                <td style="font-weight: 800;">${r.mTotal.toLocaleString('ar-EG')}</td>
+                <td style="color: var(--success); font-weight: 700;">${rcNum(r.mPass, `الاحصائية التفصيلية — ${r.level} — ذكور حاصل`, 'حاصل (اجتاز الدورة)', r._lists.mPass)}</td>
+                <td style="color: var(--danger); font-weight: 700;">${rcNum(r.mFail, `الاحصائية التفصيلية — ${r.level} — ذكور راسب`, 'راسب (باقٍ للإعادة)', r._lists.mFail)}</td>
+                <td style="color: var(--warning-text); font-weight: 700;">${rcNum(r.mNotAtt, `الاحصائية التفصيلية — ${r.level} — ذكور لم يدخل بعد`, 'لم يدخل أي دورة بعد', r._lists.mNotAtt)}</td>
+                <td style="font-weight: 800;">${rcNum(r.mTotal, `الاحصائية التفصيلية — ${r.level} — إجمالي الذكور`, 'كل الطلبة الذكور', r._lists.males)}</td>
 
-                <td style="color: var(--success); font-weight: 700;">${r.fPass.toLocaleString('ar-EG')}</td>
-                <td style="color: var(--danger); font-weight: 700;">${r.fFail.toLocaleString('ar-EG')}</td>
-                <td style="color: var(--warning-text); font-weight: 700;">${r.fNotAtt.toLocaleString('ar-EG')}</td>
-                <td style="font-weight: 800;">${r.fTotal.toLocaleString('ar-EG')}</td>
+                <td style="color: var(--success); font-weight: 700;">${rcNum(r.fPass, `الاحصائية التفصيلية — ${r.level} — إناث حاصلة`, 'حاصلة (اجتازت الدورة)', r._lists.fPass)}</td>
+                <td style="color: var(--danger); font-weight: 700;">${rcNum(r.fFail, `الاحصائية التفصيلية — ${r.level} — إناث راسبة`, 'راسبة (باقية للإعادة)', r._lists.fFail)}</td>
+                <td style="color: var(--warning-text); font-weight: 700;">${rcNum(r.fNotAtt, `الاحصائية التفصيلية — ${r.level} — إناث لم تدخل بعد`, 'لم تدخل أي دورة بعد', r._lists.fNotAtt)}</td>
+                <td style="font-weight: 800;">${rcNum(r.fTotal, `الاحصائية التفصيلية — ${r.level} — إجمالي الإناث`, 'كل الطالبات الإناث', r._lists.females)}</td>
 
-                <td style="background: rgba(245, 158, 11, 0.15); font-weight: 900; font-size: 1rem; color: var(--gold);">${r.grandTotal.toLocaleString('ar-EG')}</td>
+                <td style="background: rgba(245, 158, 11, 0.15); font-weight: 900; font-size: 1rem; color: var(--gold);">${rcNum(r.grandTotal, `الاحصائية التفصيلية — ${r.level} — الإجمالي الكلي`, 'إجمالي طلاب الفرقة', r._lists.all)}</td>
               </tr>
             `).join('')}
 
@@ -2324,17 +2458,17 @@ function renderDetailedStatisticalReport(container) {
               <td colspan="3" style="text-align: center; font-weight: 900;">
                 الإجمـــــــــــــــــــــــالي العــــــــام
               </td>
-              <td style="color: var(--success); font-weight: 900;">${totals.mPass.toLocaleString('ar-EG')}</td>
-              <td style="color: var(--danger); font-weight: 900;">${totals.mFail.toLocaleString('ar-EG')}</td>
-              <td style="color: var(--warning-text); font-weight: 900;">${totals.mNotAtt.toLocaleString('ar-EG')}</td>
-              <td style="font-weight: 900;">${totals.mTotal.toLocaleString('ar-EG')}</td>
+              <td style="color: var(--success); font-weight: 900;">${rcNum(totals.mPass, 'الاحصائية التفصيلية — الإجمالي العام — ذكور حاصل', 'حاصل (اجتاز الدورة)', totals._lists.mPass)}</td>
+              <td style="color: var(--danger); font-weight: 900;">${rcNum(totals.mFail, 'الاحصائية التفصيلية — الإجمالي العام — ذكور راسب', 'راسب (باقٍ للإعادة)', totals._lists.mFail)}</td>
+              <td style="color: var(--warning-text); font-weight: 900;">${rcNum(totals.mNotAtt, 'الاحصائية التفصيلية — الإجمالي العام — ذكور لم يدخل بعد', 'لم يدخل أي دورة بعد', totals._lists.mNotAtt)}</td>
+              <td style="font-weight: 900;">${rcNum(totals.mTotal, 'الاحصائية التفصيلية — الإجمالي العام — إجمالي الذكور', 'كل الطلبة الذكور', totals._lists.males)}</td>
 
-              <td style="color: var(--success); font-weight: 900;">${totals.fPass.toLocaleString('ar-EG')}</td>
-              <td style="color: var(--danger); font-weight: 900;">${totals.fFail.toLocaleString('ar-EG')}</td>
-              <td style="color: var(--warning-text); font-weight: 900;">${totals.fNotAtt.toLocaleString('ar-EG')}</td>
-              <td style="font-weight: 900;">${totals.fTotal.toLocaleString('ar-EG')}</td>
+              <td style="color: var(--success); font-weight: 900;">${rcNum(totals.fPass, 'الاحصائية التفصيلية — الإجمالي العام — إناث حاصلة', 'حاصلة (اجتازت الدورة)', totals._lists.fPass)}</td>
+              <td style="color: var(--danger); font-weight: 900;">${rcNum(totals.fFail, 'الاحصائية التفصيلية — الإجمالي العام — إناث راسبة', 'راسبة (باقية للإعادة)', totals._lists.fFail)}</td>
+              <td style="color: var(--warning-text); font-weight: 900;">${rcNum(totals.fNotAtt, 'الاحصائية التفصيلية — الإجمالي العام — إناث لم تدخل بعد', 'لم تدخل أي دورة بعد', totals._lists.fNotAtt)}</td>
+              <td style="font-weight: 900;">${rcNum(totals.fTotal, 'الاحصائية التفصيلية — الإجمالي العام — إجمالي الإناث', 'كل الطالبات الإناث', totals._lists.females)}</td>
 
-              <td style="background: rgba(245, 158, 11, 0.25); font-weight: 900; color: var(--gold); font-size: 1.05rem;">${totals.grandTotal.toLocaleString('ar-EG')}</td>
+              <td style="background: rgba(245, 158, 11, 0.25); font-weight: 900; color: var(--gold); font-size: 1.05rem;">${rcNum(totals.grandTotal, 'الاحصائية التفصيلية — الإجمالي العام', 'إجمالي كل الطلاب', totals._lists.all)}</td>
             </tr>
           </tbody>
         </table>
@@ -2674,7 +2808,8 @@ function renderCollegesSummaryReport(container) {
       passed: passed.length,
       failed: failed.length,
       notAttended: notAttended.length,
-      rate: list.length > 0 ? ((passed.length / list.length) * 100).toFixed(1) : '0'
+      rate: list.length > 0 ? ((passed.length / list.length) * 100).toFixed(1) : '0',
+      _lists: { all: list, males, females, enrollOk, enrollOff, passed, failed, notAttended }
     };
   });
 
@@ -2688,6 +2823,13 @@ function renderCollegesSummaryReport(container) {
     failed: acc.failed + st.failed,
     notAttended: acc.notAttended + st.notAttended
   }), { total: 0, males: 0, females: 0, enrollOk: 0, enrollOff: 0, passed: 0, failed: 0, notAttended: 0 });
+
+  const _ccat = (key) => stats.reduce((a, st) => a.concat(st._lists[key] || []), []);
+  totals._lists = {
+    all: _ccat('all'), males: _ccat('males'), females: _ccat('females'),
+    enrollOk: _ccat('enrollOk'), enrollOff: _ccat('enrollOff'),
+    passed: _ccat('passed'), failed: _ccat('failed'), notAttended: _ccat('notAttended')
+  };
 
   const html = `
     <div class="report-sheet-card">
@@ -2718,28 +2860,28 @@ function renderCollegesSummaryReport(container) {
               <tr>
                 <td>${idx + 1}</td>
                 <td style="text-align: right;"><strong>${escapeHtml(st.college)}</strong></td>
-                <td><strong>${st.total.toLocaleString('ar-EG')}</strong></td>
-                <td>${st.males.toLocaleString('ar-EG')}</td>
-                <td>${st.females.toLocaleString('ar-EG')}</td>
-                <td style="color: #10b981; font-weight: 700;">${st.enrollOk.toLocaleString('ar-EG')}</td>
-                <td style="color: #f97316; font-weight: 700;">${st.enrollOff.toLocaleString('ar-EG')}</td>
-                <td style="color: var(--success); font-weight: 700;">${st.passed.toLocaleString('ar-EG')}</td>
-                <td style="color: var(--danger); font-weight: 700;">${st.failed.toLocaleString('ar-EG')}</td>
-                <td style="color: var(--warning-text); font-weight: 700;">${st.notAttended.toLocaleString('ar-EG')}</td>
+                <td><strong>${rcNum(st.total, `الموقف المجمع — ${st.college} — إجمالي الطلاب`, 'كل طلاب الكلية', st._lists.all)}</strong></td>
+                <td>${rcNum(st.males, `الموقف المجمع — ${st.college} — ذكور`, 'الطلبة الذكور', st._lists.males)}</td>
+                <td>${rcNum(st.females, `الموقف المجمع — ${st.college} — إناث`, 'الطالبات الإناث', st._lists.females)}</td>
+                <td style="color: #10b981; font-weight: 700;">${rcNum(st.enrollOk, `الموقف المجمع — ${st.college} — غير منقطع`, 'حالة القيد: غير منقطع', st._lists.enrollOk)}</td>
+                <td style="color: #f97316; font-weight: 700;">${rcNum(st.enrollOff, `الموقف المجمع — ${st.college} — منقطع`, 'حالة القيد: منقطع', st._lists.enrollOff)}</td>
+                <td style="color: var(--success); font-weight: 700;">${rcNum(st.passed, `الموقف المجمع — ${st.college} — حاصل (اجتاز)`, 'حاصل (اجتاز الدورة)', st._lists.passed)}</td>
+                <td style="color: var(--danger); font-weight: 700;">${rcNum(st.failed, `الموقف المجمع — ${st.college} — لم يجتز`, 'غير حاصل (لم يجتز)', st._lists.failed)}</td>
+                <td style="color: var(--warning-text); font-weight: 700;">${rcNum(st.notAttended, `الموقف المجمع — ${st.college} — لم يدخل بعد`, 'لم يدخل أي دورة بعد', st._lists.notAttended)}</td>
               </tr>
             `).join('')}
           </tbody>
           <tfoot style="background: var(--bg-alt); font-weight: 800; border-top: 2px solid var(--primary);">
             <tr>
               <td colspan="2" style="text-align: right;">الإجمــــــــــــــــــــــــــــالي العــــــــام</td>
-              <td>${totals.total.toLocaleString('ar-EG')}</td>
-              <td>${totals.males.toLocaleString('ar-EG')}</td>
-              <td>${totals.females.toLocaleString('ar-EG')}</td>
-              <td style="color: #10b981;">${totals.enrollOk.toLocaleString('ar-EG')}</td>
-              <td style="color: #f97316;">${totals.enrollOff.toLocaleString('ar-EG')}</td>
-              <td style="color: var(--success);">${totals.passed.toLocaleString('ar-EG')}</td>
-              <td style="color: var(--danger);">${totals.failed.toLocaleString('ar-EG')}</td>
-              <td style="color: var(--warning-text);">${totals.notAttended.toLocaleString('ar-EG')}</td>
+              <td>${rcNum(totals.total, 'الموقف المجمع — الإجمالي العام — إجمالي الطلاب', 'كل الطلاب في نطاق التقرير', totals._lists.all)}</td>
+              <td>${rcNum(totals.males, 'الموقف المجمع — الإجمالي العام — ذكور', 'كل الطلبة الذكور', totals._lists.males)}</td>
+              <td>${rcNum(totals.females, 'الموقف المجمع — الإجمالي العام — إناث', 'كل الطالبات الإناث', totals._lists.females)}</td>
+              <td style="color: #10b981;">${rcNum(totals.enrollOk, 'الموقف المجمع — الإجمالي العام — غير منقطع', 'حالة القيد: غير منقطع', totals._lists.enrollOk)}</td>
+              <td style="color: #f97316;">${rcNum(totals.enrollOff, 'الموقف المجمع — الإجمالي العام — منقطع', 'حالة القيد: منقطع', totals._lists.enrollOff)}</td>
+              <td style="color: var(--success);">${rcNum(totals.passed, 'الموقف المجمع — الإجمالي العام — حاصل (اجتاز)', 'حاصل (اجتاز الدورة)', totals._lists.passed)}</td>
+              <td style="color: var(--danger);">${rcNum(totals.failed, 'الموقف المجمع — الإجمالي العام — لم يجتز', 'غير حاصل (لم يجتز)', totals._lists.failed)}</td>
+              <td style="color: var(--warning-text);">${rcNum(totals.notAttended, 'الموقف المجمع — الإجمالي العام — لم يدخل بعد', 'لم يدخل أي دورة بعد', totals._lists.notAttended)}</td>
             </tr>
           </tfoot>
         </table>
@@ -4054,8 +4196,8 @@ let currentCardModalFilteredStudents = [];
 let currentCardModalTitle = 'تفاصيل وبيانات الكشف';
 let currentCardModalSubtitle = 'كشف تفصيلي بالطلاب المسجلين';
 
-function openCardModal(cardType, customTitle = '', customSubtitle = '') {
-  AppState.activeCardModal = { cardType, customTitle, customSubtitle };
+function openCardModal(cardType, customTitle = '', customSubtitle = '', customList = null) {
+  AppState.activeCardModal = { cardType, customTitle, customSubtitle, customList };
   let list = [];
   let defaultTitle = '';
   let defaultSubtitle = '';
@@ -4257,6 +4399,12 @@ function openCardModal(cardType, customTitle = '', customSubtitle = '') {
       defaultSubtitle = `بيان بالطلاب المنقطعين في ${customTitle}`;
       break;
 
+    case 'custom_list':
+      list = Array.isArray(customList) ? customList.slice() : [];
+      defaultTitle = customTitle || 'كشف الطلاب';
+      defaultSubtitle = customSubtitle || `عدد الطلاب في هذا الكشف: ${list.length.toLocaleString('ar-EG')}`;
+      break;
+
     default:
       list = [...AppState.students];
       defaultTitle = 'كشف تفصيلي بالطلاب';
@@ -4438,6 +4586,8 @@ function exportCardModalToExcel() {
     "الكلية": s.college || "",
     "التخصص / الشعبة": s.specialization || s.college || "",
     "الفرقة الدراسية": s.year || "",
+    "تاريخ الميلاد": (() => { const b = parseEgyptianNationalId(s.nationalId || ''); return b.isValid ? b.birthDateText : ''; })(),
+    "السن": (() => { const b = parseEgyptianNationalId(s.nationalId || ''); return b.isValid ? b.ageText : ''; })(),
     "حالة القيد": getEnrollment(s),
     "بيان حالة القيد": enrollmentNoteText(s),
     "العام الدراسي": s.academicYear || "",
@@ -4527,8 +4677,8 @@ window.openStudentDossier = openStudentDossier;
 
 function refreshCurrentCardModal() {
   if (AppState.activeCardModal) {
-    const { cardType, customTitle, customSubtitle } = AppState.activeCardModal;
-    openCardModal(cardType, customTitle, customSubtitle);
+    const { cardType, customTitle, customSubtitle, customList } = AppState.activeCardModal;
+    openCardModal(cardType, customTitle, customSubtitle, customList);
   }
 }
 
@@ -4666,7 +4816,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (res.isValid) {
         document.getElementById('formStudentGender').value = res.gender;
         if (hintEl) {
-          hintEl.innerHTML = `<span style="color:#059669; font-weight:700;"><i class="fas fa-check-circle"></i> تاريخ الميلاد: ${res.birthDate} | محافظة: ${res.governorate} | النوع التلقائي: ${res.genderAr}</span>`;
+          hintEl.innerHTML = `<span style="color:#059669; font-weight:700;"><i class="fas fa-check-circle"></i> تاريخ الميلاد: ${res.birthDateText} | السن: ${res.ageText} | محافظة الميلاد: ${res.governorate} | النوع التلقائي: ${res.genderAr}</span>`;
         }
       } else {
         if (hintEl) {

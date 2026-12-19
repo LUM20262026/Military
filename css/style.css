@@ -1944,3 +1944,69 @@ body[data-theme="light"] .theme-toggle-btn:hover {
     padding: 0 !important;
   }
 }
+
+/* ============================================================
+   أرقام التقارير القابلة للضغط (كل رقم يفتح كشف الطلاب)
+   ============================================================ */
+.rc-num {
+  border-bottom: 1px dotted currentColor;
+  padding: 0 2px;
+  border-radius: 4px;
+  transition: background .15s ease, color .15s ease;
+}
+.rc-num:hover,
+.rc-num:active {
+  background: rgba(245, 158, 11, 0.22);
+  color: var(--gold);
+}
+@media (max-width: 640px) {
+  .rc-num {
+    padding: 3px 4px;
+    border-bottom-width: 2px;
+  }
+  .report-sheet-card .table-responsive table td { font-size: 0.78rem; }
+}
+
+/* الموديول على الموبايل: فلاتر في عمودين عشان الكشف يفضل ظاهر */
+@media (max-width: 640px) {
+  #cardModalFilters {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+    padding: 8px !important;
+  }
+  #cardModalFilters label { font-size: 0.66rem !important; margin-bottom: 2px !important; }
+  #cardModalFilters select { font-size: 0.74rem !important; padding: 5px 6px !important; }
+  #cardDetailModal .modal-container,
+  #cardDetailModal > div { max-height: 92vh !important; }
+}
+
+.card-modal-count-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+  font-size: 0.85rem;
+  gap: 10px;
+}
+@media (max-width: 640px) {
+  .card-modal-count-row { flex-direction: column; align-items: flex-start; gap: 6px; }
+  .card-modal-count-row .card-modal-hint { font-size: 0.72rem !important; line-height: 1.5; }
+}
+
+/* على الموبايل نخفي الأعمدة الأقل أهمية عشان الاسم يبان من غير سحب أفقي */
+@media (max-width: 640px) {
+  #cardDetailModal table th:nth-child(2),
+  #cardDetailModal table td:nth-child(2),
+  #cardDetailModal table th:nth-child(3),
+  #cardDetailModal table td:nth-child(3),
+  #cardDetailModal table th:nth-child(6),
+  #cardDetailModal table td:nth-child(6),
+  #cardDetailModal table th:nth-child(7),
+  #cardDetailModal table td:nth-child(7),
+  #cardDetailModal table th:nth-child(11),
+  #cardDetailModal table td:nth-child(11) {
+    display: none;
+  }
+  #cardDetailModal table { font-size: 0.72rem !important; }
+  #cardDetailModal table th, #cardDetailModal table td { padding: 6px 4px !important; }
+}
